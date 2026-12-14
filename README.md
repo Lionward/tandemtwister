@@ -60,7 +60,7 @@
 
 2. Phasing Capabilities: The tool incorporates phasing algorithm, by leveraging distinctive features within TR regions.
 
-3. Noise Correction for Short Motifs: TandemTwister includes specialized correction mechanisms for short motifs (≤3) in CLR and ONT reads, ensuring robust and accurate genotyping results in the presence of noisy data.
+3. Consensus Alleles for Noisy Reads: for CLR and ONT reads, TandemTwister builds each allele with abPOA from all reads of the haplotype cluster instead of using a single read, so the sequencing errors of single reads don't end up in the reported alleles.
 
 4. Speed and Scalability: Optimized for efficiency, TandemTwister supports multi-processing and can complete genotyping analyses for approximately 1.2 Mio regions in under 20 minutes using 32 threads.
 ## Visualization Tool: ProleTRact
@@ -126,7 +126,10 @@ mamba install make=4.4.1
 mamba install gxx=14.3.0
 mamba install cereal=1.3.2
 mamba install spdlog=1.15.3
+mamba install bioconda::abpoa=1.5.7
 ```
+
+> **Note:** the abPOA headers are already in `src/include/abpoa/` (the bioconda package of abpoa only contains the library `libabpoa.a`).
 
 ### 4. Build and install TandemTwister
 
@@ -203,20 +206,14 @@ Run `tandemtwister` from an activated environment using the command-first interf
   <li><code>-pad, --padding</code>: Padding around the STR region to extract reads (Default: 0)</li>
   <li><code>-kcr, --keepCutReads</code>: Keep cut reads (Default: false)</li>
   <li><code>-minR, --minReadsInRegion</code>: Minimum number of reads that should span the region (Default: 2)</li>
-  <li><code>-btg, --bamIsTagged</code>: Reads in BAM are phased (Default: false)</li>
+  <li><code>-btg, --bamIsTagged</code>: Reads in BAM are phased (Default: false). The HP tags are only compared inside one phase block (PS tag): if the reads of a region come from more than one phase block, the HP values of the blocks are matched by the read lengths. Reads without HP tag are put to the HP cluster with the closest median read length.</li>
   <li><code>-qs, --quality_score</code>: Minimum quality score for a read to be considered (Default: 10, Max: 60)</li>
   </ul>
 
 
 #### Correction Parameters
 <div style="margin-left:2em">
-  <p><strong>Read-based Correction Parameters</strong></p>
-  <ul>
-    <li><code>-cor, --correct</code>: Perform genotype calling correction based on the interval-based consensus from sequencing reads (CCS Default: false, CLR/ONT Default: true)</li>
-    <li><code>-crs, --consensus_ratio_str</code>: Minimum fraction of reads in a cluster required for a consensus call in STR regions (Default: 0.3)</li>
-    <li><code>-crv, --consensus_ratio_vntr</code>: Minimum fraction of reads in a cluster required for a consensus call in VNTR regions (Default: 0.3)</li>
-    <li><code>-roz, --removeOutliersZscore</code>: Remove outlier reads for phasing based on Z-score (Default: false)</li>
-  </ul>
+  <p>The read-based correction (<code>-cor, --correct</code>, <code>-crs, --consensus_ratio_str</code>, <code>-crv, --consensus_ratio_vntr</code>) was removed in v0.3.0. For CLR/ONT reads the alleles are now built with abPOA (see Clustering Parameters).</p>
 
   <p><strong>Reference-based Correction Parameters</strong></p>
   <ul>
@@ -234,7 +231,12 @@ Run `tandemtwister` from an activated environment using the command-first interf
   <li><code>-nls, --noise_limit_str</code>: Noise limit for clustering in STR regions (Default: 0.2)</li>
   <li><code>-nlv, --noise_limit_vntr</code>: Noise limit for clustering in VNTR regions (Default: 0.35)</li>
   <li><code>-ci, --cluster_iter</code>: Number of iterations for clustering (Default: 20)</li>
+  <li><code>-roz, --removeOutliersZscore</code>: Remove outlier reads for phasing based on Z-score (Default: false)</li>
+  <li><code>-abpoa, --use_abpoa</code>: Build the alleles with abPOA (partial order alignment) from all reads of a cluster instead of using one read of the cluster as the allele. Only used for CLR/ONT reads (CLR/ONT Default: true)</li>
+  <li><code>-abpoa_cons, --abpoa_max_cons</code>: Number of abPOA consensus sequences built from all reads of a region before the clustering, 1 or 2 (Default: 2)</li>
 </ul>
+
+<p><strong>How abPOA is used (CLR/ONT):</strong> all cut reads of a region are first assembled with abPOA into up to two consensus sequences. Each read is aligned to the closest consensus and the read features for the clustering (length, copy number, purity, score, motif occurrences) are taken from this alignment. After the clustering, each cluster is assembled again with abPOA only from its own reads, and this consensus is the reported allele (sequence, copy number and motif path). With phased reads (<code>-btg 1</code>) the clusters come from the HP tags, so the first consensus of all reads is skipped and only the consensus of each cluster is built (faster, same genotypes).</p>
 
 
 ### Help

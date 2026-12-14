@@ -1,4 +1,5 @@
 #include "include/TandemTwister.hpp"
+#include "include/AbpoaWrapper.hpp"
 #include <thread>
 #include <mutex>
 #include <iostream>
@@ -325,6 +326,95 @@ std::vector<Interval> TandemTwister::genotype_reference(std::string &regionWithP
 }
 
 
+TandemTwister::RealignFeatures TandemTwister::deriveFeaturesFromConsensusAlignment(const std::string& consensus, const std::vector<Interval>& consensus_path,
+                                                                                  const AlignResult& alignment, const std::vector<std::string>& motifs) {
+    /**
+     * Get the read features from the alignment of the read to the abPOA consensus
+     * @param consensus: The consensus sequence from abPOA
+     * @param consensus_path: The motif path of the consensus (findBestPath on the consensus)
+     * @param alignment: The alignment of the cut read to the consensus (needlemanWunschAlign)
+     * @param motifs: The motifs
+     * @return: The intervals of the consensus that are covered by the read and the read features
+     *          (length, CN, purity, score and the motif occurences)
+     */
+    // the idea: the motif path is only computed once on the consensus (less noise than on the single read),
+    // then each motif interval of the consensus is kept for the read if the read covers at least half of it.
+    // the motif path of the consensus and the alignment are computed by the caller, before both were computed
+    // here again for every read (the alignment was the slowest part of the abPOA path)
+    RealignFeatures out;
+    out.cut_read_length = 0;
+    out.CN_total = 0;
+    out.path_purity = 0;
+    out.path_total_score = 0;
+    if (consensus.empty() || consensus_path.empty() || alignment.aligned_read.empty()) {
+        return out;
+    }
+    if (alignment.aligned_ref.size() != alignment.aligned_read.size()) {
+        return out;
+    }
+
+    // position in the consensus (0-based, without gaps) -> column in the alignment
+    std::vector<size_t> consensus_pos_to_column(consensus.size() + 1, 0);
+    size_t consensus_pos = 0;
+    for (size_t column = 0; column < alignment.aligned_ref.size(); ++column) {
+        if (alignment.aligned_ref[column] != '-') {
+            if (consensus_pos < consensus_pos_to_column.size()) {
+                consensus_pos_to_column[consensus_pos] = column;
+            }
+            ++consensus_pos;
+        }
+    }
+    if (consensus_pos != consensus.size()) {
+        return out;
+    }
+
+    // read length is the number of read bases, purity is the fraction of read bases that match the consensus
+    uint32_t read_bases = 0;
+    uint32_t matches = 0;
+    for (size_t column = 0; column < alignment.aligned_read.size(); ++column) {
+        if (alignment.aligned_read[column] != '-') {
+            ++read_bases;
+            if (alignment.aligned_ref[column] != '-' && alignment.aligned_ref[column] == alignment.aligned_read[column]) {
+                ++matches;
+            }
+        }
+    }
+    out.cut_read_length = static_cast<double>(read_bases);
+    out.path_purity = read_bases > 0 ? static_cast<double>(matches) / read_bases : 0;
+    out.path_total_score = static_cast<double>(alignment.score);
+
+    // keep the consensus intervals that are covered by at least half of their length in the read
+    for (const Interval& interval : consensus_path) {
+        // intervals are 1-based
+        size_t start_0 = (interval.start >= 1) ? interval.start - 1 : 0;
+        size_t end_0 = (interval.end >= 1) ? interval.end - 1 : 0;
+        if (start_0 >= consensus_pos_to_column.size() || end_0 >= consensus_pos_to_column.size()) {
+            continue;
+        }
+        size_t column_start = consensus_pos_to_column[start_0];
+        size_t column_end = consensus_pos_to_column[end_0];
+        if (column_end >= alignment.aligned_read.size()) {
+            column_end = alignment.aligned_read.size() - 1;
+        }
+        uint32_t covered = 0;
+        for (size_t column = column_start; column <= column_end && column < alignment.aligned_read.size(); ++column) {
+            if (alignment.aligned_read[column] != '-') {
+                ++covered;
+            }
+        }
+        uint32_t span = (interval.end >= interval.start) ? (interval.end - interval.start + 1) : 0;
+        if (span > 0 && covered >= (span + 1) / 2) {
+            out.intervals.push_back(interval);
+            out.CN_total += 1;
+            if (interval.motif_id < motifs.size()) {
+                out.motif_occurences[motifs[interval.motif_id]] += 1;
+            }
+        }
+    }
+    return out;
+}
+
+
 std::vector<std::pair<uint32_t, uint32_t>> TandemTwister::cut_read_in_TR_region(const  uint32_t reference_start, uint32_t* cigar_data, size_t cigar_length,const std::vector<std::pair<uint32_t, uint32_t>>& tandem_runs) {
     /**
      * Cut the read in the tandem repeat region
@@ -641,12 +731,115 @@ void TandemTwister::get_hp_tag(uint8_t *&hp_tag, bam1_t *reads, uint32_t &hp_val
         {
             hp_value = bam_aux2i(hp_tag);
         }
+        else
+        {
+            // reads without HP tag are not phased (before they kept the hp value of the previous read)
+            hp_value = 0;
+        }
     }
     else
     {
         hp_value = 0;
     }
 }
+
+void TandemTwister::harmonizePhaseBlocks(std::vector<std::tuple<std::string, std::vector<Interval>, uint8_t>> &reads_intervals, const arma::mat &region_features,
+                                         const std::unordered_map<std::string, int64_t> &read_phase_block, const std::string &region) {
+    /**
+     * Match the HP values of the reads from different phase blocks
+     * @param reads_intervals: The reads (name, intervals, hp value), the hp value is changed here
+     * @param region_features: The read features (the first column is the length of the cut read)
+     * @param read_phase_block: The phase block (PS tag) of each tagged read
+     * @param region: The region (only for the debug message)
+     */
+    // HP 1 and HP 2 are only defined inside one phase block, a read of the same allele can be HP 1 in one block and HP 2 in
+    // the next block. the block with the most reads is the reference, the other blocks keep or swap their HP values,
+    // whatever fits better to the median read length of HP 1 and HP 2 in the reference block
+
+    // read lengths per phase block and hp value
+    std::map<int64_t, std::array<std::vector<double>, 2>> block_lengths;
+    for (size_t i = 0; i < reads_intervals.size(); ++i) {
+        uint8_t hp = std::get<2>(reads_intervals[i]);
+        auto it = read_phase_block.find(std::get<0>(reads_intervals[i]));
+        if ((hp != 1 && hp != 2) || it == read_phase_block.end() || i >= region_features.n_rows) {
+            continue;
+        }
+        block_lengths[it->second][hp - 1].push_back(region_features(i, 0));
+    }
+    if (block_lengths.size() < 2) {
+        return;
+    }
+
+    auto median = [](std::vector<double> values) {
+        std::sort(values.begin(), values.end());
+        size_t mid = values.size() / 2;
+        return values.size() % 2 == 1 ? values[mid] : (values[mid - 1] + values[mid]) / 2.0;
+    };
+
+    // the reference block is the block with the most reads that has both hp values
+    int64_t reference_block = -1;
+    size_t reference_size = 0;
+    for (const auto &block : block_lengths) {
+        size_t block_size = block.second[0].size() + block.second[1].size();
+        if (!block.second[0].empty() && !block.second[1].empty() && block_size > reference_size) {
+            reference_block = block.first;
+            reference_size = block_size;
+        }
+    }
+    if (reference_size == 0) {
+        return;
+    }
+    const double reference_hp1 = median(block_lengths[reference_block][0]);
+    const double reference_hp2 = median(block_lengths[reference_block][1]);
+    // if both alleles of the reference block have (almost) the same length, there is nothing to match (1 bp is ONT noise)
+    if (std::abs(reference_hp1 - reference_hp2) <= 1.0) {
+        return;
+    }
+
+    // decide for each other block if its hp values have to be swapped
+    std::unordered_set<int64_t> swap_blocks;
+    for (const auto &block : block_lengths) {
+        if (block.first == reference_block) {
+            continue;
+        }
+        bool has_hp1 = !block.second[0].empty();
+        bool has_hp2 = !block.second[1].empty();
+        double cost_keep = 0;
+        double cost_swap = 0;
+        if (has_hp1) {
+            double block_hp1 = median(block.second[0]);
+            cost_keep += std::abs(block_hp1 - reference_hp1);
+            cost_swap += std::abs(block_hp1 - reference_hp2);
+        }
+        if (has_hp2) {
+            double block_hp2 = median(block.second[1]);
+            cost_keep += std::abs(block_hp2 - reference_hp2);
+            cost_swap += std::abs(block_hp2 - reference_hp1);
+        }
+        // only swap if it is clearly better (if both alleles have the same length the costs are the same and nothing changes)
+        if (cost_swap < cost_keep) {
+            swap_blocks.insert(block.first);
+        }
+    }
+    if (swap_blocks.empty()) {
+        return;
+    }
+    spdlog::debug("Region {}: reads from {} phase blocks, swapping the HP values of {} block(s)", region, block_lengths.size(), swap_blocks.size());
+
+    for (auto &read : reads_intervals) {
+        auto it = read_phase_block.find(std::get<0>(read));
+        if (it == read_phase_block.end() || swap_blocks.find(it->second) == swap_blocks.end()) {
+            continue;
+        }
+        if (std::get<2>(read) == 1) {
+            std::get<2>(read) = 2;
+        }
+        else if (std::get<2>(read) == 2) {
+            std::get<2>(read) = 1;
+        }
+    }
+}
+
 
 std::string get_read_features_str(const arma::rowvec& read_features) {
     /*
@@ -687,6 +880,8 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
     std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> clusters;
     std::vector<std::pair<std::string, std::vector<Interval>>>  noise_cluster;
     std::vector<std::string> alt_seqs;
+    // true when alt_seqs already have the abPOA consensus, then the alt_seqs are not taken from the consensus read anymore
+    bool abpoa_alt_seqs_set = false;
     std::vector<uint16_t> indices_consensus_read = {};
     std::vector<uint32_t> copy_numbers = {};
     std::vector<uint32_t> cn_occurences_in_cluster = {};
@@ -706,6 +901,9 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
 
     // map containing the read name and the read sequence
     std::unordered_map<std::string, std::string> reads_sequences = {};
+
+    // map containing the read name and the cut read, used to build the consensus of each cluster with abPOA
+    std::unordered_map<std::string, std::string> read_name_to_cut_seq;
     
     // map containing the read sequence and the path of the read (avoid processing identical reads)
     std::unordered_map<std::string, std::vector<Interval>> processed_reads;
@@ -728,10 +926,16 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
     // reserve the memory for the processed reads
     processed_reads.reserve(200);
 
+    // phase block (PS tag) of each tagged read, the HP values are only comparable inside one phase block
+    std::unordered_map<std::string, int64_t> read_phase_block;
+
     bool first_cluter = false;
     bool second_cluster = false;
 
-    // will be added later to the command
+    // abPOA is only used for the noisy reads (CLR and ONT), for CCS the consensus read is good enough
+    const bool use_abpoa_path = (this->use_abpoa && (this->reads_type == "CLR" || this->reads_type == "ONT"));
+    // the reads are collected first (read name, cut read, hp tag, cut positions), because the consensus needs all reads of the region
+    std::vector<std::tuple<std::string, std::string, uint8_t, std::vector<std::pair<uint32_t, uint32_t>>>> abpoa_pending;
 
     spdlog::info("Processing region {}", region);
     
@@ -756,6 +960,14 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
 
         // get the hp tag value
         get_hp_tag(hp_tag, reads, hp_value);
+
+        // get the phase block of the read
+        if (this->bamIsTagged && hp_value != 0) {
+            uint8_t* ps_tag = bam_aux_get(reads, "PS");
+            if (ps_tag) {
+                read_phase_block[read_name] = bam_aux2i(ps_tag);
+            }
+        }
 
     
         if (hp_value == 1){
@@ -800,6 +1012,14 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
 
         // store the read sequence
         reads_sequences[read_name] = cut_read;
+
+        // with abPOA the read features are computed after the loop (they need the consensus of all reads)
+        if (use_abpoa_path) {
+            abpoa_pending.emplace_back(read_name, cut_read, hp_value, tandemRepeatsCutPositions);
+            delete[] qseq;
+            tandemRepeatsCutPositions.clear();
+            continue;
+        }
         
 
         cut_read.clear();
@@ -900,6 +1120,183 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         path_total.clear();
 
     }
+
+    if (use_abpoa_path && !abpoa_pending.empty()) {
+        // step 1: build up to abpoa_max_cons consensus sequences from all cut reads of the region
+        spdlog::debug("abPOA: assembling region {} from {} cut reads (max_cons={})", region, abpoa_pending.size(), this->abpoa_max_cons);
+        std::vector<std::string> cut_seqs;
+        cut_seqs.reserve(abpoa_pending.size());
+        for (const auto& pending_read : abpoa_pending) {
+            cut_seqs.push_back(std::get<1>(pending_read));
+            read_name_to_cut_seq[std::get<0>(pending_read)] = std::get<1>(pending_read);
+        }
+        // in the tagged mode the clusters come from the HP tags, so the consensus of all reads (it is only used for the
+        // read features of the clustering) is not needed. then all reads get their features like before (findBestPath on
+        // each tandem run) and only the consensus of each cluster is built after the clustering--> this should be faster but only when HP tags are available
+        const bool clusters_from_hp_tags = (this->bamIsTagged && (first_cluter || second_cluster));
+        std::vector<std::string> consensus_seqs;
+        if (!clusters_from_hp_tags) {
+            consensus_seqs = tandemtwister::abpoa_consensus(cut_seqs, this->abpoa_max_cons);
+        }
+        else {
+            spdlog::debug("abPOA: region {} is clustered by HP tags, skipping the consensus of all reads", region);
+        }
+        if (!consensus_seqs.empty()) {
+            alt_seqs.resize(2, "");
+            for (size_t i = 0; i < consensus_seqs.size() && i < 2; ++i) {
+                alt_seqs[i] = consensus_seqs[i];
+            }
+            abpoa_alt_seqs_set = true;
+            spdlog::debug("abPOA: got {} consensus sequence(s)", consensus_seqs.size());
+        }
+        else {
+            spdlog::debug("abPOA: no consensus, all reads use the old path");
+        }
+
+        // step 2: align each read to the closest consensus and get the read features from this alignment
+        const int32_t min_align_score = -10000;
+        uint32_t n_realign = 0;
+        uint32_t n_fallback = 0;
+        AlignmentScores scores{static_cast<int>(this->match_score), static_cast<int>(this->mismatch_score),
+                               static_cast<int>(this->gap_score), static_cast<int>(this->gap_score)};
+
+        // the motif path of each consensus is the same for all reads, so it is computed only once here
+        std::vector<std::vector<Interval>> consensus_paths;
+        for (const auto& consensus_seq : consensus_seqs) {
+            std::string consensus_copy = consensus_seq;
+            std::vector<std::string> motifs_copy = motifs;
+            consensus_paths.push_back(findBestPath(consensus_copy, motifs_copy, this->match_score, this->mismatch_score, this->gap_score, lcp));
+        }
+
+        // reads with the same cut sequence (often for STRs) get the same result, so I keep the result of each sequence
+        struct RealignCache {
+            int best_consensus_idx;
+            int32_t best_align_score;
+            RealignFeatures realign_features;
+            std::vector<Interval> read_path;
+        };
+        std::unordered_map<std::string, RealignCache> realign_cache;
+
+        for (size_t idx = 0; idx < abpoa_pending.size(); ++idx) {
+            const std::string& read_name_abpoa = std::get<0>(abpoa_pending[idx]); // read name
+            const std::string& cut_read_abpoa = std::get<1>(abpoa_pending[idx]); // cut read sequence
+            uint8_t hp_value_abpoa = std::get<2>(abpoa_pending[idx]);
+            const auto& tandemRepeatsCutPositions_abpoa = std::get<3>(abpoa_pending[idx]); 
+            int best_consensus_idx = -1;
+            int32_t best_align_score = min_align_score;
+            RealignFeatures realign_features;
+            std::vector<Interval> read_path;
+            bool read_path_known = false;
+            auto cached = realign_cache.find(cut_read_abpoa);
+            if (cached != realign_cache.end()) {
+                best_consensus_idx = cached->second.best_consensus_idx;
+                best_align_score = cached->second.best_align_score;
+                realign_features = cached->second.realign_features;
+                read_path = cached->second.read_path;
+                read_path_known = true;
+            }
+            else if (!consensus_seqs.empty()) {
+                // the closest consensus is found with the score only, the full alignment (with backtrace) is done once with the closest consensus
+                for (size_t cons_idx = 0; cons_idx < consensus_seqs.size(); ++cons_idx) {
+                    int32_t align_score = needlemanWunschScore(consensus_seqs[cons_idx], cut_read_abpoa, scores);
+                    if (align_score > best_align_score) {
+                        best_align_score = align_score;
+                        best_consensus_idx = static_cast<int>(cons_idx);
+                    }
+                }
+                if (best_consensus_idx >= 0 && !consensus_seqs[best_consensus_idx].empty()) {
+                    AlignResult alignment = needlemanWunschAlign(consensus_seqs[best_consensus_idx], cut_read_abpoa, scores);
+                    realign_features = deriveFeaturesFromConsensusAlignment(consensus_seqs[best_consensus_idx], consensus_paths[best_consensus_idx], alignment, motifs);
+                }
+            }
+
+            if (realign_features.intervals.empty()) {
+                // fallback: no consensus or no interval of the consensus is covered by the read,
+                // then the read gets its features like before (findBestPath on each tandem run of the read)
+                spdlog::debug("abPOA: read {} fallback (align_score={} cons_idx={})", idx, best_align_score, best_consensus_idx);
+                n_fallback++;
+                std::vector<Interval> path_total_fallback;
+                motif_occurences.clear();
+                float cut_read_length_fallback = 0;
+                float path_purity_fallback = 0;
+                float path_total_score_fallback = 0;
+                uint32_t CN_total_fallback = 0;
+                // the cut read starts at the first tandem run, so the run positions are shifted by this offset
+                uint32_t run_start_offset = (tandemRepeatsCutPositions_abpoa.empty() ? 0 : tandemRepeatsCutPositions_abpoa[0].first - 1);
+                for (size_t run_idx = 0; run_idx < tandemRepeatsCutPositions_abpoa.size(); ++run_idx) {
+                    const auto& pos = tandemRepeatsCutPositions_abpoa[run_idx];
+                    uint32_t offset = pos.first - 1 - run_start_offset;
+                    uint32_t run_length = pos.second - pos.first + 1;
+                    if (offset + run_length > cut_read_abpoa.size()) {
+                        continue;
+                    }
+                    std::string cut_run(cut_read_abpoa.substr(offset, run_length));
+                    std::vector<std::string> motifs_copy = motifs;
+                    std::vector<Interval> path_fallback = findBestPath(cut_run, motifs_copy, this->match_score, this->mismatch_score, this->gap_score, lcp);
+                    for (const auto& interval : path_fallback) {
+                        ++motif_occurences[motifs[interval.motif_id]];
+                    }
+                    cut_read_length_fallback += cut_run.length();
+                    path_purity_fallback += std::accumulate(path_fallback.begin(), path_fallback.end(), 0u,
+                        [](uint32_t sum, const Interval& interval) {
+                            return sum + interval.end - interval.start + 1;
+                        });
+                    path_total_score_fallback += std::accumulate(path_fallback.begin(), path_fallback.end(), 0,
+                        [](int sum, const Interval& interval) {
+                            return sum + interval.score;
+                        });
+                    CN_total_fallback += path_fallback.size();
+                    // shift the intervals of this run behind the intervals of the previous runs
+                    uint32_t shift = 0;
+                    if (!path_total_fallback.empty()) {
+                        uint32_t previous_run_end = (run_idx > 0 ? tandemRepeatsCutPositions_abpoa[run_idx - 1].second : 0);
+                        shift = pos.first - 1 - previous_run_end + path_total_fallback.back().end;
+                    }
+                    for (auto& interval : path_fallback) {
+                        interval.start += shift;
+                        interval.end += shift;
+                    }
+                    path_total_fallback.insert(path_total_fallback.end(), path_fallback.begin(), path_fallback.end());
+                }
+                if (path_total_fallback.empty()) {
+                    reads_sequences.erase(read_name_abpoa);
+                    continue;
+                }
+                reads_intervals.emplace_back(read_name_abpoa, path_total_fallback, hp_value_abpoa);
+                arma::rowvec read_features = {static_cast<double>(cut_read_length_fallback), static_cast<double>(CN_total_fallback),
+                                              static_cast<double>(path_purity_fallback), static_cast<double>(path_total_score_fallback)};
+                for (const auto& motif : motifs) {
+                    read_features.insert_cols(read_features.n_cols, arma::rowvec({static_cast<double>(motif_occurences[motif])}));
+                }
+                region_features.insert_rows(region_features.n_rows, read_features);
+            }
+            else {
+                n_realign++;
+                spdlog::debug("abPOA: read {} realigned (cons_idx={} score={} CN={} purity={:.3f})", idx, best_consensus_idx, best_align_score, realign_features.CN_total, realign_features.path_purity);
+                // the read keeps its own motif path (findBestPath on the read), the features for the clustering come from the alignment to the consensus
+                if (!read_path_known) {
+                    std::vector<std::string> motifs_copy = motifs;
+                    std::string read_seq_copy = cut_read_abpoa;
+                    read_path = findBestPath(read_seq_copy, motifs_copy, this->match_score, this->mismatch_score, this->gap_score, lcp);
+                    realign_cache[cut_read_abpoa] = RealignCache{best_consensus_idx, best_align_score, realign_features, read_path};
+                }
+                if (!read_path.empty()) {
+                    reads_intervals.emplace_back(read_name_abpoa, read_path, hp_value_abpoa);
+                }
+                else {
+                    reads_intervals.emplace_back(read_name_abpoa, realign_features.intervals, hp_value_abpoa);
+                }
+                arma::rowvec read_features = {realign_features.cut_read_length, static_cast<double>(realign_features.CN_total),
+                                              realign_features.path_purity, realign_features.path_total_score};
+                for (const auto& motif : motifs) {
+                    read_features.insert_cols(read_features.n_cols, arma::rowvec({static_cast<double>(realign_features.motif_occurences[motif])}));
+                }
+                region_features.insert_rows(region_features.n_rows, read_features);
+            }
+        }
+        spdlog::debug("abPOA: region {} realigned reads: {} fallback reads: {}", region, n_realign, n_fallback);
+    }
+
     spdlog::info("Number of reads in region {}: {}", region, reads_intervals.size());
     bam_destroy1(reads);
     bool haplody = false;
@@ -918,11 +1315,33 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
     }
 
 
-    // if the bam is tagged then cluster the reads based on the hp tag (for now other reads that are not tagged will be ignored)
+    // if the reads of the region come from more than one phase block, HP 1 in one block can be HP 2 in the other block,
+    // so the HP values of the blocks are matched first
+    if (this->bamIsTagged) {
+        harmonizePhaseBlocks(reads_intervals, region_features, read_phase_block, region);
+    }
+
+    // if the bam is tagged then cluster the reads based on the hp tag (reads that are not tagged go to the closest hp cluster)
     if (this->bamIsTagged){
         clusters.resize(2);
         if (first_cluter && second_cluster){
-            
+
+            // median read length of the tagged reads of hp 1 and hp 2, used to put the not tagged reads to the closest cluster
+            std::array<std::vector<double>, 2> hp_lengths;
+            for (size_t i = 0; i < reads_intervals.size(); ++i) {
+                uint8_t hp = std::get<2>(reads_intervals[i]);
+                if (hp == 1 || hp == 2) {
+                    hp_lengths[hp - 1].push_back(region_features(i, 0));
+                }
+            }
+            std::array<double, 2> hp_median = {0, 0};
+            for (uint8_t h = 0; h < 2; ++h) {
+                if (!hp_lengths[h].empty()) {
+                    std::sort(hp_lengths[h].begin(), hp_lengths[h].end());
+                    hp_median[h] = hp_lengths[h][hp_lengths[h].size() / 2];
+                }
+            }
+
             for (const auto& read : reads_intervals) {
                 // Use the index of the read in reads_intervals as the row index
                 size_t read_index = &read - &reads_intervals[0];
@@ -934,6 +1353,14 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
                 }
                 else if (std::get<2>(read) == 2){
                     clusters[1].push_back(std::make_tuple(std::get<0>(read),std::get<1>(read),read_features_str));
+                }
+                else if (!hp_lengths[0].empty() && !hp_lengths[1].empty()) {
+                    // not tagged read: before it went to the noise cluster, now it goes to the hp cluster with the closest median length
+                    // (if it is in the middle it goes to the bigger cluster)
+                    double distance_hp1 = std::abs(read_features(0) - hp_median[0]);
+                    double distance_hp2 = std::abs(read_features(0) - hp_median[1]);
+                    bool closer_to_hp1 = (distance_hp1 < distance_hp2) || (distance_hp1 == distance_hp2 && hp_lengths[0].size() >= hp_lengths[1].size());
+                    clusters[closer_to_hp1 ? 0 : 1].push_back(std::make_tuple(std::get<0>(read),std::get<1>(read),read_features_str));
                 }
                 else {
                     noise_cluster.push_back(std::make_pair(std::get<0>(read),std::get<1>(read)));
@@ -952,12 +1379,8 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
                 size_t read_index = &read - &reads_intervals[0];
                 auto read_features = region_features.row(read_index);
                 std::string read_features_str = get_read_features_str(read_features);
-                if (std::get<2>(read) == 1 || std::get<2>(read) == 2){
-                    clusters[0].push_back(std::make_tuple(std::get<0>(read), std::get<1>(read), read_features_str));
-                }
-                else {
-                    noise_cluster.push_back(std::make_pair(std::get<0>(read), std::get<1>(read)));
-                }
+                // only one hp value in the region, so all reads (also the not tagged reads) belong to one allele
+                clusters[0].push_back(std::make_tuple(std::get<0>(read), std::get<1>(read), read_features_str));
             }
         }
         else {
@@ -971,78 +1394,47 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         cluster_by_features(chr, reads_intervals, clusters, noise_cluster, region_features, motif_size, haplody);
     }
 
-    // do correction for the copy numbers for motif sizes less than 10
-    if  (this->correctCalling && motif_size < 10) {
-        spdlog::debug("Correcting copy numbers");
-        float consensus_ratio = (motif_size <= this->STR_max_length) ? this->cons_ratio_str : this->cons_ratio_vntr;
-        for (auto& cluster : clusters) {
-            spdlog::debug("Correcting copy numbers for cluster with size {}", cluster.size());
-            if (cluster.size() < 2) {
-                spdlog::debug("Cluster size is less than 2");
-                if (cluster.size() == 0) {
-                    copy_numbers.push_back(0);
-                    alt_seqs.push_back("");
-                }
-                else {
-                    copy_numbers.push_back(std::get<1>(cluster[0]).size());
-                    alt_seqs.push_back(reads_sequences[std::get<0>(cluster[0])]);
-                }
-                cn_occurences_in_cluster.push_back(1);
-                indices_consensus_read.push_back(0);
-                continue;
-            }
-            uint16_t consensus_range = cluster.size() <= 2 ? 2 : std::ceil(cluster.size() * consensus_ratio);
-            uint16_t cn = correct_intervals(cluster, consensus_range, motif_size, reads_sequences);
+    // motif path of each allele when the allele comes from the abPOA consensus (empty otherwise)
+    std::vector<std::vector<Interval>> assembly_paths_per_allele;
 
-            // if the corrected copy number is 0 it means the main read has no intervals that pass the consensus range
-            if (cn == 0) {
-                spdlog::debug("No intervals that pass the consensus range after correction");
-                copy_numbers.push_back(0);
-                alt_seqs.push_back("");
-                cn_occurences_in_cluster.push_back(0);
-                indices_consensus_read.push_back(0);
-                continue;
-            }
-
-            // after removing the intervals that didn't pass the consensus range we need to cut the sequence from the start of the first interval to the end of the last interval (if intermediate intervals are removed they will appear as interrupted sequences; consider removing this part of the sequence if the intermediate intervals are removed)
-            std::string cut_seq = reads_sequences[std::get<0>(cluster[0])].substr(std::get<1>(cluster[0])[0].start - 1, std::get<1>(cluster[0]).back().end - std::get<1>(cluster[0])[0].start + 1);
-            
-            // reset the intervals starts and ends by subtracting the start of the first interval (this is to make the intervals start from 0) after removing the intervals that didn't pass the consensus range
-            auto start_interval = std::get<1>(cluster[0])[0].start;
-            for (size_t j = 0; j < std::get<1>(cluster[0]).size(); ++j) {
-
-                std::get<1>(cluster[0])[j].start -= start_interval - 1;
-                std::get<1>(cluster[0])[j].end -= start_interval - 1;
-
-            }
-            
-            // add the corrected cluster info to the cluster
-            copy_numbers.push_back(cn);
-            alt_seqs.push_back(cut_seq);
-            indices_consensus_read.push_back(0);
-            cn_occurences_in_cluster.push_back(cluster.size());
-
-        }
-    } 
-    else {
-        for (const auto& cluster : clusters) {
-            if (cluster.size() > 0) {
-                uint16_t cn = 0;
-                uint16_t occurences = 0;
-                uint16_t index_cn = 0;
-                std::tie(cn, occurences, index_cn) = findMostOccurringCopyNumber(cluster);
-                copy_numbers.push_back(cn);
-                alt_seqs.push_back(reads_sequences[std::get<0>(cluster[index_cn])]);
-                indices_consensus_read.push_back(index_cn);
-                cn_occurences_in_cluster.push_back(occurences);
+    // copy number and allele of each cluster (the read based correction (-cor) was removed in v0.3.0,
+    // with abPOA the consensus of each cluster replaced its result anyway)
+    for (size_t i = 0; i < clusters.size(); ++i) {
+        const auto& cluster = clusters[i];
+        if (cluster.size() > 0) {
+            uint32_t cn = 0;
+            uint32_t occurences = 0;
+            uint16_t index_cn = 0;
+            // with abPOA the CN is the number of motifs in the consensus and not the most occuring CN of the reads
+            if (abpoa_alt_seqs_set && i < alt_seqs.size() && !alt_seqs[i].empty()) {
+                std::string assembly_seq = alt_seqs[i];
+                std::vector<std::string> motifs_copy = motifs;
+                std::vector<Interval> assembly_path = findBestPath(assembly_seq, motifs_copy, this->match_score, this->mismatch_score, this->gap_score, lcp);
+                cn = static_cast<uint32_t>(assembly_path.size());
+                index_cn = 0;
+                occurences = static_cast<uint32_t>(cluster.size());
+                assembly_paths_per_allele.push_back(std::move(assembly_path));
+                spdlog::debug("abPOA: region {} cluster {} CN from the consensus: {}", region, i, cn);
             }
             else {
-                copy_numbers.push_back(0);
-                alt_seqs.push_back("");
-                cn_occurences_in_cluster.push_back(0);
-                indices_consensus_read.push_back(0);
-
+                std::tie(cn, occurences, index_cn) = findMostOccurringCopyNumber(cluster);
+                assembly_paths_per_allele.push_back({});
             }
+            copy_numbers.push_back(cn);
+            if (!abpoa_alt_seqs_set) {
+                alt_seqs.push_back(reads_sequences[std::get<0>(cluster[index_cn])]);
+            }
+            indices_consensus_read.push_back(index_cn);
+            cn_occurences_in_cluster.push_back(occurences);
+        }
+        else {
+            copy_numbers.push_back(0);
+            if (!abpoa_alt_seqs_set) {
+                alt_seqs.push_back("");
+            }
+            cn_occurences_in_cluster.push_back(0);
+            indices_consensus_read.push_back(0);
+            assembly_paths_per_allele.push_back({});
         }
     }
 
@@ -1052,6 +1444,8 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         return region_results;
     }
 
+    // true when the second allele is only a copy of the first one (homozygous or homopolymer correction)
+    bool cluster1_is_copy_of_cluster0 = false;
     if (clusters.size() == 2) {
         const float homopolymerThreshold = 0.2f;
         const uint16_t cnDifferenceThreshold = 2;
@@ -1069,6 +1463,7 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         
 
         if (isHomopolymerCorrection || isHomozygousCorrection){ 
+            cluster1_is_copy_of_cluster0 = true;
             spdlog::debug("isHomopolymerCorrection: {} isHomozygousCorrection: {}", isHomopolymerCorrection, isHomozygousCorrection);
             copy_numbers[1] = copy_numbers[0];
             alt_seqs[1] = alt_seqs[0];
@@ -1083,7 +1478,60 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
     
 
 
-    region_results = regionResult{clusters, noise_cluster, alt_seqs, indices_consensus_read, copy_numbers, cn_occurences_in_cluster, num_reads_covering_TR};
+    region_results = regionResult{clusters, noise_cluster, alt_seqs, indices_consensus_read, copy_numbers, cn_occurences_in_cluster, num_reads_covering_TR, assembly_paths_per_allele};
+
+    // with abPOA each cluster is assembled again only from its own reads, so the allele sequence and CN belong to this cluster
+    // (the consensus sequences from above are built from all reads and their order doesn't have to match the clusters)
+    if (use_abpoa_path && !read_name_to_cut_seq.empty() && clusters.size() >= 2) {
+        if (alt_seqs.size() < 2) {
+            alt_seqs.resize(2, "");
+        }
+        for (uint16_t i = 0; i < 2u; ++i) {
+            if (i == 1 && cluster1_is_copy_of_cluster0) {
+                // the second cluster is a copy of the first one, so it gets the same assembly (GT stays 0/0 or 1/1)
+                if (region_results.assembly_paths.size() >= 1 && !region_results.assembly_paths[0].empty()) {
+                    region_results.assembly_paths.resize(2);
+                    region_results.assembly_paths[1] = region_results.assembly_paths[0];
+                }
+                alt_seqs[1] = alt_seqs[0];
+                if (copy_numbers.size() > 1) {
+                    copy_numbers[1] = copy_numbers[0];
+                }
+                continue;
+            }
+            std::vector<std::string> cluster_cut_seqs;
+            for (const auto& read : clusters[i]) {
+                auto it = read_name_to_cut_seq.find(std::get<0>(read));
+                if (it != read_name_to_cut_seq.end()) {
+                    cluster_cut_seqs.push_back(it->second);
+                }
+            }
+            if (cluster_cut_seqs.empty()) {
+                spdlog::debug("abPOA: region {} cluster {} has no cut reads, keeping the previous allele", region, i);
+                continue;
+            }
+            std::vector<std::string> cluster_consensus = tandemtwister::abpoa_consensus(cluster_cut_seqs, 1);
+            if (cluster_consensus.empty()) {
+                spdlog::debug("abPOA: region {} cluster {} no consensus from {} reads", region, i, cluster_cut_seqs.size());
+                continue;
+            }
+            alt_seqs[i] = cluster_consensus[0];
+            // CN and motif path of the new consensus (process_chunk_reads uses this path for the VCF)
+            std::string assembly_seq = alt_seqs[i];
+            std::vector<std::string> motifs_copy = motifs;
+            std::vector<Interval> assembly_path = findBestPath(assembly_seq, motifs_copy, this->match_score, this->mismatch_score, this->gap_score, lcp);
+            if (i < copy_numbers.size()) {
+                copy_numbers[i] = static_cast<uint32_t>(assembly_path.size());
+            }
+            if (region_results.assembly_paths.size() < 2) {
+                region_results.assembly_paths.resize(2);
+            }
+            region_results.assembly_paths[i] = std::move(assembly_path);
+            spdlog::debug("abPOA: region {} cluster {} {} reads -> consensus length {} -> CN {}", region, i, cluster_cut_seqs.size(), alt_seqs[i].size(), copy_numbers[i]);
+        }
+        region_results = regionResult{clusters, noise_cluster, alt_seqs, indices_consensus_read, copy_numbers, cn_occurences_in_cluster, num_reads_covering_TR, region_results.assembly_paths};
+    }
+
     reads_intervals.clear();
     reads_sequences.clear();
     return region_results;
@@ -1117,6 +1565,8 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(size_t start_
     std::string TR_type ="";
     hts_itr_t* iter = nullptr;
     uint16_t motif_size = 0;
+    // same condition as in processLongReads, if true the alleles are abPOA consensus sequences
+    const bool use_abpoa_path = (this->use_abpoa && (this->reads_type == "CLR" || this->reads_type == "ONT"));
 
     for (size_t j = start_dict; j < end_dict; ++j){
         std::vector<std::string> motifs = std::get<1>(this->TR_regions[j]);
@@ -1231,10 +1681,32 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(size_t start_
                 cluster_sizes.push_back(cluster.size());
                 std::vector<uint16_t> motif_ids_allele = {};
                 std::vector<std::string> motif_ids_allele_cord = {};
-                // iterate over the intervals in the cluster to get the motif ids and coordinates
-                for (const auto &interval : std::get<1>(cluster[region_results.indices_consensus_read[i]])) {
-                    motif_ids_allele.push_back(interval.motif_id);
-                    motif_ids_allele_cord.push_back("(" + std::to_string(interval.start) + "-" + std::to_string(interval.end) + ")");
+                // with abPOA the allele is the consensus and not a read of the cluster, so the motif ids and coordinates
+                // have to come from the motif path of the consensus (stored in processLongReads, or computed here if missing)
+                const bool has_assembly_path = (i < region_results.assembly_paths.size() && !region_results.assembly_paths[i].empty());
+                const bool has_assembly_seq = (use_abpoa_path && i < region_results.alt_seqs.size() && !region_results.alt_seqs[i].empty());
+                if (has_assembly_path || has_assembly_seq) {
+                    std::vector<Interval> assembly_path;
+                    if (has_assembly_path) {
+                        assembly_path = region_results.assembly_paths[i];
+                    }
+                    else {
+                        std::string assembly_seq = region_results.alt_seqs[i];
+                        std::vector<std::string> motifs_copy = motifs;
+                        assembly_path = findBestPath(assembly_seq, motifs_copy, this->match_score, this->mismatch_score, this->gap_score, lcp);
+                    }
+                    for (const auto &interval : assembly_path) {
+                        motif_ids_allele.push_back(interval.motif_id);
+                        motif_ids_allele_cord.push_back("(" + std::to_string(interval.start) + "-" + std::to_string(interval.end) + ")");
+                    }
+                    region_results.copy_numbers[i] = static_cast<uint32_t>(assembly_path.size());
+                }
+                else {
+                    // iterate over the intervals in the cluster to get the motif ids and coordinates
+                    for (const auto &interval : std::get<1>(cluster[region_results.indices_consensus_read[i]])) {
+                        motif_ids_allele.push_back(interval.motif_id);
+                        motif_ids_allele_cord.push_back("(" + std::to_string(interval.start) + "-" + std::to_string(interval.end) + ")");
+                    }
                 }
                 // update the motif ids and coordinates for the alleles
                 motif_ids_alleles.push_back(motif_ids_allele);

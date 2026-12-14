@@ -79,11 +79,6 @@ const std::vector<OptionInfo> kAllOptions = {
     {{"-rtr", "--refineTrRegions"}, "Refine tandem repeat regions (default: false)", "Reference-based Correction Parameters", false, true, {"germline", "somatic"}},
     {{"-tanCon", "--tandem_run_threshold"}, "Maximum bases for merging tandem-repeat runs (default: 2 × motif size)", "Reference-based Correction Parameters", false, true, {"germline", "somatic"}},
     
-    // Read-based Correction (germline/somatic only)
-    {{"-cor", "--correct"}, "Enable genotype correction (CCS default: false; CLR/ONT default: true)", "Read-based Correction Parameters", false, true, {"germline", "somatic"}},
-    {{"-crs", "--consensus_ratio_str"}, "Minimum consensus ratio for STR correction (default: 0.3)", "Read-based Correction Parameters", false, true, {"germline", "somatic"}},
-    {{"-crv", "--consensus_ratio_vntr"}, "Minimum consensus ratio for VNTR correction (default: 0.3)", "Read-based Correction Parameters", false, true, {"germline", "somatic"}},
-    {{"-roz", "--removeOutliersZscore"}, "Remove outliers before phasing (default: false)", "Read-based Correction Parameters", false, true, {"germline", "somatic"}},
     
     // Clustering (germline/somatic only)
     {{"-seps", "--start_eps_str"}, "Initial epsilon for STR clustering (default: 0.2)", "Clustering", false, true, {"germline", "somatic"}},
@@ -92,6 +87,9 @@ const std::vector<OptionInfo> kAllOptions = {
     {{"-nls", "--noise_limit_str"}, "Noise limit for STR clustering (default: 0.2)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-nlv", "--noise_limit_vntr"}, "Noise limit for VNTR clustering (default: 0.35)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-ci", "--cluster_iter"}, "Number of clustering iterations (default: 40)", "Clustering", false, true, {"germline", "somatic"}},
+    {{"-roz", "--removeOutliersZscore"}, "Remove outliers before phasing (default: false)", "Clustering", false, true, {"germline", "somatic"}},
+    {{"-abpoa", "--use_abpoa"}, "Build the alleles with abPOA, only for CLR/ONT (default: true for CLR/ONT)", "Clustering", false, true, {"germline", "somatic"}},
+    {{"-abpoa_cons", "--abpoa_max_cons"}, "Number of abPOA consensus sequences per region, 1 or 2 (default: 2)", "Clustering", false, true, {"germline", "somatic"}},
     
     // General
     {{"-v", "--verbose"}, "Verbosity level (0: error, 1: critical, 2: info, 3: debug)", "General", false, false, {}},
@@ -261,7 +259,6 @@ void printCommandDoc(const std::string& command, const std::string& activeComman
         "Alignment Parameters",
         "Read Extraction",
         "Reference-based Correction Parameters",
-        "Read-based Correction Parameters",
         "Clustering",
         "General"
     };

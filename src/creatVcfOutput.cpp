@@ -94,15 +94,10 @@ std::vector<int16_t> genotypeAllele_reads(std::string ref_seq, std::vector<std::
                 genotypes.push_back(not_ref_alleles[alleles_seq[i]]);
             }
             else {
-                // count the number of 0s until the current allele
-                int16_t num_zeros = 0;
-                for (size_t j = 0; j < i; ++j) {
-                    if (genotypes[j] == 0) {
-                        ++num_zeros;
-                    }
-                }
-                genotypes.push_back(i +1 - num_zeros);
-                not_ref_alleles[alleles_seq[i]] = i+1 - num_zeros;
+                // a new allele gets the next index in the ALT column (the ALT column only has the alleles that are not the reference, each one once)
+                int16_t allele_index = not_ref_alleles.size() + 1;
+                genotypes.push_back(allele_index);
+                not_ref_alleles[alleles_seq[i]] = allele_index;
             }
          }
     }
@@ -230,11 +225,7 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         bcf_update_info_string(this->vcf_header, vcf_record, "MOTIFS", motifs.c_str());
         bcf_update_info_string(this->vcf_header, vcf_record, "UNIT_LENGTH_AVG", std::to_string(unit_length).c_str());
 
-        // update the alleles
-        vcf_record->n_allele = sorted_sequences.size() + 1;
-
-        //update the reference allele
-        vcf_record->d.allele[0] = strdup(recordInfo.reference_seq.c_str());
+        // the REF and ALT alleles are set further down (after the empty alleles are replaced)
 
 
         std::string motif_ids_ref = get_motif_ids_str(recordInfo.motif_occurrences_REF);
@@ -334,9 +325,21 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
                 sorted_sequences[i] = recordInfo.reference_seq[0];
             }
         }
+        // before the ALT column had both allele sequences, also the one that is the same as the reference.
+        // the GT index of genotypeAllele_reads doesn't count the reference alleles, so for a 0/1 the GT pointed to
+        // the copy of the reference and the real second allele was never used. now the ALT column has only the
+        // alleles that are not the reference (each one once, in the same order as genotypeAllele_reads gives the indices)
+        std::vector<std::string> vcf_alleles = {recordInfo.reference_seq};
         for (size_t i = 0; i < sorted_sequences.size(); ++i) {
-            vcf_record->d.allele[i + 1] = strdup(sorted_sequences[i].c_str());
+            if (sorted_sequences[i] != recordInfo.reference_seq && std::find(vcf_alleles.begin() + 1, vcf_alleles.end(), sorted_sequences[i]) == vcf_alleles.end()) {
+                vcf_alleles.push_back(sorted_sequences[i]);
+            }
         }
+        std::vector<const char*> vcf_alleles_ptr;
+        for (const auto &allele : vcf_alleles) {
+            vcf_alleles_ptr.push_back(allele.c_str());
+        }
+        bcf_update_alleles(this->vcf_header, vcf_record, vcf_alleles_ptr.data(), vcf_alleles_ptr.size());
 
         std::vector<int16_t> genotype = genotypeAllele_reads(recordInfo.reference_seq, sorted_sequences);
         std::vector<int> tmpia;

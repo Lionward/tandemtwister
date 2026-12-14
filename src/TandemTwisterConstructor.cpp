@@ -154,10 +154,6 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
 
     this->padding = getArg<uint16_t>(args,"-pad","--padding", 0);
     this->sampleName =  getArg<std::string>(args, "-sn", "--sample", "sample");
-    this->cons_ratio_str = getArg<float>(args, "-crs", "--consensus_ratio_str", 0.4); 
-    if (this->cons_ratio_str < 0 || this->cons_ratio_str > 1) {
-        through_error(args,"Error: consensus_ratio_str should be between 0 and 1");
-    }
     
     // the rest of the arguments are optional
     this->reads_type = getArg<std::string>(args, "-rt", "--reads_type", "CCS");
@@ -219,10 +215,6 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
             this->manual_reclustering = true;
             this->somatic = false;
         }
-        this->cons_ratio_vntr = getArg<float>(args, "-crv", "--consensus_ratio_vntr", 0.8);
-        if (this->cons_ratio_str < 0 || this->cons_ratio_str > 1) {
-            through_error(args,"Error: consensus_ratio_str should be between 0 and 1");
-        }
         this->start_eps_str = getArg<float>(args, "-seps", "--start_eps_str", 0.2);
         if (this->start_eps_str < 0 ) {
             through_error(args,"Error: start_eps should be bigger than 0");
@@ -244,13 +236,21 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
         }
         this->cluster_iter = getArg<uint16_t>(args, "-ci", "--cluster_iter", 40);
         this->cluster_iter = this->cluster_iter == 0 ? 1 : this->cluster_iter;
+        // abPOA is on by default for CLR and ONT reads (it is not used for CCS reads also if it is set)
+        this->use_abpoa = getArg<bool>(args, "-abpoa", "--use_abpoa", (reads_type == "CLR" || reads_type == "ONT"));
+        this->abpoa_max_cons = getArg<int>(args, "-abpoa_cons", "--abpoa_max_cons", 2);
+        if (this->abpoa_max_cons < 1) {
+            this->abpoa_max_cons = 1;
+        }
+        if (this->abpoa_max_cons > 2) {
+            this->abpoa_max_cons = 2;
+        }
         this->keep_cut_sequence = getArg<bool>(args, "-kcr", "--keepCutReads", false);
         this->remove_outliers_zscore = getArg<bool>(args, "-roz", "--removeOutliersZscore", false);
         this->refineTrRegions = getArg<bool>(args, "-rtr", "--refineTrRegions", false);
         this->minPts_frac = getArg<float>(args, "-minPF", "--minPts_frac", 0.12);
         this->min_match_ratio_l = getArg<double>(args, "-mml", "--min_match_ratio_l", 0.5);
         this->min_match_ratio_s = getArg<double>(args, "-mms", "--min_match_ratio_s", 0);
-        this->correctCalling = getArg<bool>(args, "-cor", "--correct", false);
         this->minReadsInCluster = 0.1; // this is redundant with the minPts_frac (remove later)
         if (reads_type != "CCS"){
             this->motif_threashold_size =4;

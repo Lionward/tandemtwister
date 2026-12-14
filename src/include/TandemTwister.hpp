@@ -72,6 +72,9 @@ struct regionResult {
     std::vector<uint32_t> copy_numbers = {};
     std::vector<uint32_t> cn_occurences_in_cluster = {};
     uint16_t num_reads_covering_TR = 0;
+    // motif path of each allele, taken from the abPOA consensus of the cluster (empty if abPOA was not used)
+    // I keep it here so process_chunk_reads does not need to run findBestPath on the same sequence again
+    std::vector<std::vector<Interval>> assembly_paths = {};
     regionResult(
         std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> clusters,
         std::vector<std::pair<std::string, std::vector<Interval>>> noise_cluster,
@@ -79,9 +82,11 @@ struct regionResult {
         std::vector<uint16_t> indices_consensus_read,
         std::vector<uint32_t> copy_numbers,
         std::vector<uint32_t> cn_occurences_in_cluster,
-        uint16_t num_reads_covering_TR
+        uint16_t num_reads_covering_TR,
+        std::vector<std::vector<Interval>> assembly_paths = {}
     ) : clusters(clusters), noise_cluster(noise_cluster), alt_seqs(alt_seqs), indices_consensus_read(indices_consensus_read),
-        copy_numbers(copy_numbers), cn_occurences_in_cluster(cn_occurences_in_cluster), num_reads_covering_TR(num_reads_covering_TR) {}
+        copy_numbers(copy_numbers), cn_occurences_in_cluster(cn_occurences_in_cluster), num_reads_covering_TR(num_reads_covering_TR),
+        assembly_paths(std::move(assembly_paths)) {}
 };
 
 struct ReadInfo
@@ -248,14 +253,13 @@ public:
     float noise_limit_vntr= 0;
     uint16_t cluster_iter=0;
     //consensus parameters
-    float cons_ratio_str=0;
-    float cons_ratio_vntr=0;
     //other parameters
     uint32_t num_threads=1;
     uint8_t sample_sex=0;
     const uint16_t STR_max_length = 7; // maximum length of a str motif
     std::string reads_type = "CCS"; // type of reads CLR , CCS or ONTa
-    bool correctCalling = false; // if 1 then correct the reads copy number otherwise use the most occuring copy number
+    bool use_abpoa = false; // if 1 then build the alleles with abPOA (only for CLR and ONT reads)
+    int abpoa_max_cons = 2; // the number of consensus sequences abPOA should return for the whole region (1 or 2)
     uint16_t  tanCon = 2; // the number of consecutive intervals to be considered a tandem run "2*motif_size"
     std::ofstream outfile;
     std::ofstream outfile_cutReads;
@@ -271,7 +275,7 @@ public:
     uint16_t minReadsInRegion = 2;
     uint16_t quality_score = 10;
     std::string analysis_type = "";
-    std::string version = "v0.2.0";
+    std::string version = "v0.3.0";
     std::string commandline ="";
     uint16_t verbose = 0;
     std::vector<float> motif_match_ratio = {0,1.,1.,1,0.55,0.5,0.65,0.55,0.625,0.65,0.5};
@@ -346,6 +350,8 @@ public:
                                     std::vector<std::pair<uint32_t, uint32_t>> &tandem_runs,
                                     std::string &cut_reads_fasta, const std::vector<uint16_t>& lcp);
         void get_hp_tag(uint8_t *&hp_tag, bam1_t *reads, uint32_t &hp_value);
+        void harmonizePhaseBlocks(std::vector<std::tuple<std::string, std::vector<Interval>, uint8_t>> &reads_intervals, const arma::mat &region_features,
+                                  const std::unordered_map<std::string, int64_t> &read_phase_block, const std::string &region);
 
         //void process_chunk_ONT(const std::vector<std::tuple<std::string,std::string>>& chunk,  hts_idx_t* idx, bam_hdr_t* h, samFile* fp, faidx_t *fai);
         std::tuple<uint32_t, uint32_t, uint16_t> findMostOccurringCopyNumber(const std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>& cluster);
@@ -369,17 +375,26 @@ public:
         std::vector<Interval> findBestPath(std::string &seq, std::vector<std::string> &motifs, 
                                             uint16_t matchScore, int16_t mismatchPenalty, int16_t gapPenalty, const std::vector<uint16_t> &lcp);
      
-        // Reads Intervals Corrrection functions 
-        uint32_t correct_intervals(std::vector<std::tuple<std::string,std::vector<Interval>,std::string>>  &reads_cluster, const float consensus_range, const uint16_t motif_size, const std::unordered_map<std::string,std::string> &reads_sequences); 
-        bool IsIntervalOnLeft(Interval &interval1, Interval &interval2);
+        // abPOA functions (CLR/ONT): align a read to the consensus and get the read features from this alignment
+        struct AlignResult {
+            std::string aligned_ref;
+            std::string aligned_read;
+            int32_t score;
+        };
+        AlignResult needlemanWunschAlign(const std::string& ref, const std::string& read, const AlignmentScores& scores);
+        int32_t needlemanWunschScore(const std::string& ref, const std::string& read, const AlignmentScores& scores);
 
-        void print_intervals_in_cluster(std::vector<std::pair<std::string,std::vector<Interval>>>  &reads_cluster);
-        bool areIntervalOverlapping(Interval interval1, Interval interval2,const uint16_t motif_size);
-   
-        std::pair<std::vector<Interval> ,std::vector<Interval>>  needlemanWunsch(const std::string& seq1, const std::string& seq2, const AlignmentScores& scores,
-                                                                                const std::vector<Interval> &ref_intervals, const std::vector<Interval> &read_intervals);
+        struct RealignFeatures {
+            std::vector<Interval> intervals;
+            double cut_read_length;
+            uint32_t CN_total;
+            double path_purity;
+            double path_total_score;
+            std::unordered_map<std::string, uint16_t> motif_occurences;
+        };
+        RealignFeatures deriveFeaturesFromConsensusAlignment(const std::string& consensus, const std::vector<Interval>& consensus_path,
+                                                             const AlignResult& alignment, const std::vector<std::string>& motifs);
 
-        void print_0_1_matrix(std::vector<std::vector<uint32_t>> clustered_intervals);
         std::vector<Interval> findLongestTandemRun(const std::vector<Interval>& intervals, const uint16_t motif_size);
         std::vector<std::vector<Interval>> findAllTandemRuns(const std::vector<Interval>& intervals, const std::vector<std::string>& motifs, const std::string& sequence);
         bool IsMotifRun(const std::vector<Interval> & intervals, const std::vector<uint16_t>& motif_lengths); //, const unsigned int motif_size

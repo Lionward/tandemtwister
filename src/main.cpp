@@ -71,6 +71,7 @@ int main(int argc, char *argv[]) {
     if (TandemTwister.analysis_type == "somatic" || TandemTwister.analysis_type == "germline") {
         spdlog::info("reads_type: {}", TandemTwister.reads_type);
         spdlog::info("Input reads are {}", TandemTwister.bamIsTagged == true ? "phased" : "not phased");
+        spdlog::info("use abPOA: {}", (TandemTwister.use_abpoa && TandemTwister.reads_type != "CCS") ? "true" : "false");
         spdlog::info("keep cut reads: {}", TandemTwister.keep_cut_sequence == 0 ? "false" : "true");
         spdlog::info("remove outliers z-score: {}", TandemTwister.remove_outliers_zscore == 0 ? "false" : "true");
         spdlog::info("min_match_ratio_l: {}", TandemTwister.min_match_ratio_l);
@@ -89,11 +90,6 @@ int main(int argc, char *argv[]) {
         //spdlog::info("minPts_str: {}", TandemTwister.minPts_str);
         //spdlog::info("minPts_vntr: {}", TandemTwister.minPts_vntr);
 
-        spdlog::info("correct genotype calling: {}", TandemTwister.correctCalling == 0 ? "false" : "true");
-        if (TandemTwister.correctCalling) {
-            spdlog::info("cons_ratio_str: {}", TandemTwister.cons_ratio_str);
-            spdlog::info("cons_ratio_vntr: {}", TandemTwister.cons_ratio_vntr);
-        }
         spdlog::info("Minimum number of reads in region: {}", TandemTwister.minReadsInRegion);
         spdlog::info("========================================");
         spdlog::info("Number of regions to process: {}", TandemTwister.TR_regions.size());
