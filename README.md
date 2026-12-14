@@ -127,6 +127,7 @@ mamba install gxx=14.3.0
 mamba install cereal=1.3.2
 mamba install spdlog=1.15.3
 mamba install bioconda::abpoa=1.5.7
+mamba install -c conda-forge zlib
 ```
 
 > **Note:** the abPOA headers are already in `src/include/abpoa/` (the bioconda package of abpoa only contains the library `libabpoa.a`).
