@@ -107,7 +107,7 @@ std::tuple<std::vector<std::vector<uint16_t>>, std::vector<uint16_t>> TandemTwis
 }
 
 
-void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tuple<std::string,std::vector<Interval>,uint8_t>> &reads_intervals,std::vector<std::vector<std::tuple<std::string,std::vector<Interval>,std::string>>> & final_clusters , std::vector<std::pair<std::string,std::vector<Interval>>> & noise_cluster, uint16_t motif_length){
+void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tuple<std::string,std::vector<Interval>,uint8_t>> &reads_intervals,std::vector<std::vector<std::tuple<std::string,std::vector<Interval>,std::string>>> & final_clusters , std::vector<std::pair<std::string,std::vector<Interval>>> & noise_cluster, uint16_t motif_length, const arma::mat &extra_features){
     std::vector<std::vector<uint16_t>> clusters;
     std::vector<uint16_t> noise;
     // std::cout << "The number of reads in the region " << region_features.n_rows << std::endl;
@@ -128,6 +128,11 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
     arma::mat standardized_features;
     // standardize the features
     standardized_features = standardizeMatrix(region_features);
+    // the phase column of the local phasing (LocalPhasing.cpp) is added here and not to region_features,
+    // it is already weighted and is not standardized (a column with only a bit of noise would get the same weight as the phase)
+    if (extra_features.n_cols > 0 && extra_features.n_rows == standardized_features.n_rows) {
+        standardized_features = arma::join_rows(standardized_features, extra_features);
+    }
     float zThreshold = 2; 
     uint16_t columnIdx = 0; // The column index of the column to remove outliers from
     // if the reads type is not CCS and the number of reads is larger than 2, remove the outliers
@@ -175,7 +180,7 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
                 auto read_name = std::get<0>(reads_intervals[i]);
                 auto read_intervals = std::get<1>(reads_intervals[i]);
                 std::string cluster_features = "";
-                for (uint16_t k = 4; k < standardized_features.n_cols; ++k) {
+                for (uint16_t k = 4; k < region_features.n_cols; ++k) {
                     cluster_features += fmt::format("{} ", region_features(i, k));
                 }
                 final_clusters[0].push_back(std::make_tuple(read_name, read_intervals,cluster_features));
@@ -215,7 +220,7 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
         spdlog::debug("Cluster {}: ", i);
         for (uint16_t j = 0; j < clusters[i].size(); ++j) {
             std::string cluster_features;
-            for (uint16_t k = 0; k < standardized_features.n_cols; ++k) {
+            for (uint16_t k = 0; k < region_features.n_cols; ++k) {
                 cluster_features += fmt::format("{} ", region_features(clusters[i][j], k));
             }
             spdlog::debug("{}", cluster_features);
@@ -224,7 +229,7 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
     spdlog::debug("Noise: ");
     for (uint16_t i = 0; i < noise.size();++i){
         string noise_features;
-        for (uint16_t k = 0; k < standardized_features.n_cols; ++k) {
+        for (uint16_t k = 0; k < region_features.n_cols; ++k) {
             noise_features += fmt::format("{} ", region_features(noise[i], k));
         }
         spdlog::debug("{}", noise_features);

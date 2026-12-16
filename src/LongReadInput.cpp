@@ -6,6 +6,7 @@
 #include <chrono>
 #include <limits>
 #include <array>
+#include <memory>
 
 
 namespace {
@@ -679,7 +680,8 @@ void TandemTwister::cluster_by_features(const std::string& chr,
                                         std::vector<std::pair<std::string, std::vector<Interval>>>& noise_cluster, 
                                         arma::mat &region_features, 
                                         uint16_t motif_size,
-                                        bool &haplody) {
+                                        bool &haplody,
+                                        const arma::mat &extra_features) {
     /**
      * Cluster reads by features (e.g. cn , motif occurences , length, purity, score)
      * @param chr: The chromosome
@@ -689,13 +691,14 @@ void TandemTwister::cluster_by_features(const std::string& chr,
      * @param region_features: The region features
      * @param motif_size: The size of the motif
      * @param haplody: The haplody flag
+     * @param extra_features: The extra columns for the clustering (the phase of the local phasing), can be empty
      */
 
     if (!((this->sample_sex == 1) && (isChrXorY(chr)))) {
-        cluster_reads(region_features, reads_intervals, clusters, noise_cluster, motif_size);
+        cluster_reads(region_features, reads_intervals, clusters, noise_cluster, motif_size, extra_features);
     } else {
         haplody = true;
-        cluster_reads(region_features, reads_intervals, clusters, noise_cluster, motif_size);
+        cluster_reads(region_features, reads_intervals, clusters, noise_cluster, motif_size, extra_features);
         clusters.resize(2);
         // replace the second cluster with the first cluster if the copy number of the second cluster is more than the first cluster (this )
         uint cn_1_avg = 0;
@@ -859,7 +862,7 @@ std::string get_read_features_str(const arma::rowvec& read_features) {
 regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,const size_t start_pos, const size_t end_pos, const std::string& region, 
                                     std::vector<std::string>& motifs, uint16_t motif_size, ::string &chr,
                                     std::vector<std::pair<uint32_t, uint32_t>> &tandem_runs,
-                                    std::string &cut_reads_fasta, const std::vector<uint16_t>& lcp) {
+                                    std::string &cut_reads_fasta, const std::vector<uint16_t>& lcp, faidx_t* fai) {
     /**
      * Process long reads
      * @param fp: The file pointer
@@ -873,6 +876,7 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
      * @param num_reads: The number of reads
      * @param cut_reads_fasta: The cut reads in FASTA format
      * @param lcp: The longest common prefix array
+     * @param fai: The FASTA index (for the reference of the flanks, only used with -lp)
      */
 
     // define the variables that will be outputted
@@ -937,7 +941,28 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
     // the reads are collected first (read name, cut read, hp tag, cut positions), because the consensus needs all reads of the region
     std::vector<std::tuple<std::string, std::string, uint8_t, std::vector<std::pair<uint32_t, uint32_t>>>> abpoa_pending;
 
+    // CpG methylation of each read (read name -> stats), summed up for each cluster after the clustering (-meth)
+    std::unordered_map<std::string, MethylationStats> read_methylation;
+    // the state is allocated once for the region and reused for all reads, the unique_ptr frees it on every return
+    std::unique_ptr<hts_base_mod_state, decltype(&hts_base_mod_state_free)> meth_state(this->methylation ? hts_base_mod_state_alloc() : nullptr, &hts_base_mod_state_free);
+
     spdlog::info("Processing region {}", region);
+
+    // local phasing (-lp): the reference of the flanks around the tandem repeat, the mismatches of each read are compared to it
+    std::string phasing_window_ref = "";
+    uint32_t phasing_window_start = 0;
+    std::unordered_map<std::string, ReadSnvObservations> read_snv_observations;
+    if (this->local_phasing && fai != nullptr) {
+        phasing_window_start = (start_pos > this->local_phasing_window) ? static_cast<uint32_t>(start_pos - this->local_phasing_window) : 0;
+        hts_pos_t window_len = 0;
+        char* window_seq = faidx_fetch_seq64(fai, chr.c_str(), phasing_window_start, static_cast<hts_pos_t>(end_pos + this->local_phasing_window), &window_len);
+        if (window_seq != nullptr && window_len > 0) {
+            phasing_window_ref.assign(window_seq, window_len);
+        }
+        if (window_seq != nullptr) {
+            free(window_seq);
+        }
+    }
     
     // iterate over the reads
     while (sam_itr_next(fp, iter, reads) >= 0) {
@@ -990,6 +1015,11 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
             continue;
         }
 
+        // the mismatches of the read in the flanks, for the local phasing (-lp)
+        if (!phasing_window_ref.empty()) {
+            collectFlankMismatches(reads, phasing_window_ref, phasing_window_start, static_cast<uint32_t>(start_pos), static_cast<uint32_t>(end_pos), read_snv_observations[read_name]);
+        }
+
         // get the sequence of the read
         qseq  = new char[tandemRepeatsCutPositions.back().second +5];
         
@@ -1012,6 +1042,13 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
 
         // store the read sequence
         reads_sequences[read_name] = cut_read;
+
+        // the methylation window is the same part of the read as the cut read (plus the flank on each side)
+        if (this->methylation) {
+            const int64_t meth_window_start = static_cast<int64_t>(start) - 1 - static_cast<int64_t>(this->meth_flank);
+            const int64_t meth_window_end = static_cast<int64_t>(start) - 1 + static_cast<int64_t>(length) - 1 + static_cast<int64_t>(this->meth_flank);
+            read_methylation[read_name] = tandemtwister::read_cpg_methylation(reads, meth_state.get(), meth_window_start, meth_window_end);
+        }
 
         // with abPOA the read features are computed after the loop (they need the consensus of all reads)
         if (use_abpoa_path) {
@@ -1321,6 +1358,23 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         harmonizePhaseBlocks(reads_intervals, region_features, read_phase_block, region);
     }
 
+    // the extra column for the clustering by features: the phase of the reads from the SNVs in the flanks (-lp).
+    // it is only used when the clusters come from the features and not from HP tags
+    arma::mat extra_features(reads_intervals.size(), 0);
+    if (this->local_phasing && !read_snv_observations.empty()) {
+        std::vector<ReadSnvObservations> observations;
+        observations.reserve(reads_intervals.size());
+        for (const auto& read : reads_intervals) {
+            auto it = read_snv_observations.find(std::get<0>(read));
+            observations.push_back(it != read_snv_observations.end() ? it->second : ReadSnvObservations{});
+        }
+        std::vector<double> read_phase = localPhaseScores(observations, region);
+        if (read_phase.size() == reads_intervals.size()) {
+            arma::vec phase_column(read_phase);
+            extra_features = arma::join_rows(extra_features, phase_column * this->local_phasing_weight);
+        }
+    }
+
     // if the bam is tagged then cluster the reads based on the hp tag (reads that are not tagged go to the closest hp cluster)
     if (this->bamIsTagged){
         clusters.resize(2);
@@ -1385,13 +1439,13 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         }
         else {
             spdlog::debug("Clustering by features as no haplotypes tags were found in the region.");
-            cluster_by_features(chr, reads_intervals, clusters, noise_cluster, region_features, motif_size, haplody);
+            cluster_by_features(chr, reads_intervals, clusters, noise_cluster, region_features, motif_size, haplody, extra_features);
         }
     }
 
     else{
         spdlog::debug("Clustering by features (input bam is not tagged).");
-        cluster_by_features(chr, reads_intervals, clusters, noise_cluster, region_features, motif_size, haplody);
+        cluster_by_features(chr, reads_intervals, clusters, noise_cluster, region_features, motif_size, haplody, extra_features);
     }
 
     // motif path of each allele when the allele comes from the abPOA consensus (empty otherwise)
@@ -1532,6 +1586,14 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         region_results = regionResult{clusters, noise_cluster, alt_seqs, indices_consensus_read, copy_numbers, cn_occurences_in_cluster, num_reads_covering_TR, region_results.assembly_paths};
     }
 
+    // methylation of each cluster, the clusters are final here (also if cluster 1 is a copy of cluster 0)
+    if (this->methylation) {
+        region_results.methylation.clear();
+        for (const auto& cluster : region_results.clusters) {
+            region_results.methylation.push_back(tandemtwister::cluster_cpg_methylation(cluster, read_methylation));
+        }
+    }
+
     reads_intervals.clear();
     reads_sequences.clear();
     return region_results;
@@ -1654,7 +1716,7 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(size_t start_
         // clear the sequence
         seq.clear();
         // process the long reads
-        regionResult region_results = processLongReads(fp, iter, start_pos, end_pos, region,  motifs,motif_size, chr,tandem_runs_positions,cut_reads_fasta,lcp);//
+        regionResult region_results = processLongReads(fp, iter, start_pos, end_pos, region,  motifs,motif_size, chr,tandem_runs_positions,cut_reads_fasta,lcp, fai);//
         // get the motif ids for the reference
         std::vector<uint16_t> motif_ids_reference = get_motif_ids(path_reference);
         // get the reference coordinates
@@ -1719,6 +1781,7 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(size_t start_
             }
             // return the recordInfo
             recordInfo = vcfRecordInfoReads(region, motifs,motif_ids_alleles,  motif_ids_reference, motif_cords_alleles, ref_cord, region_results.copy_numbers, region_results.alt_seqs,  reference_seq, TR_type, chr, static_cast<uint32_t>(start_pos), CN_reference_all_runs, region_results.num_reads_covering_TR,cluster_sizes);
+            recordInfo.alleles_methylation = region_results.methylation;
         }
 
         hts_itr_destroy(iter);

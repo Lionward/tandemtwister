@@ -51,6 +51,12 @@ void TandemTwister::createVcfHeader(){
 
     if (this->analysis_type == "somatic" || this->analysis_type == "germline"){
         bcf_hdr_append(this->vcf_header, "##FORMAT=<ID=DP,Number=1,Type=String,Description=\"Number of Reads supporting each allele\">");
+        // the methylation fields are only in the header if they are written (-meth)
+        if (this->methylation) {
+            bcf_hdr_append(this->vcf_header, "##FORMAT=<ID=MF,Number=1,Type=String,Description=\"Mean 5mC probability of the CpGs in the TR (plus meth_flank) for the allele(s), same order as CN\">");
+            bcf_hdr_append(this->vcf_header, "##FORMAT=<ID=MC,Number=1,Type=String,Description=\"Number of CpG calls (CpGs x reads) used for MF for the allele(s)\">");
+            bcf_hdr_append(this->vcf_header, "##FORMAT=<ID=MR,Number=1,Type=String,Description=\"Number of reads with at least one CpG call used for MF for the allele(s)\">");
+        }
     }
 
     // Add FORMAT fields to the header
@@ -209,7 +215,10 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         alleles.insert(alleles.begin(), strdup(recordInfo.reference_seq.c_str()));
         std::vector<const char*> const_alleles(alleles.begin(), alleles.end());
         bcf_update_alleles(this->vcf_header, vcf_record, const_alleles.data(), const_alleles.size());
-        vcf_record->pos = recordInfo.start_pos;
+        // the REF is fetched with the region string chr:start_pos-end_pos, which faidx reads as 1-based, so REF begins at the
+        // 1-based position start_pos (the anchor base before the repeat). htslib wants the 0-based position here, that is start_pos - 1.
+        // before it was start_pos, so POS was one base too far right and REF did not match the reference at POS (bcftools norm -c showed it for every record)
+        vcf_record->pos = recordInfo.start_pos > 0 ? recordInfo.start_pos - 1 : 0;
         vcf_record->qual = std::min(std::round((static_cast<float>(recordInfo.numReadsInRegion) / 20.0f)* 10.0f)/10.0f, 1.0f); // change this to the expected number of reads based on the coverage
         vcf_record->rid = this->contig_lines[recordInfo.chr];
      
@@ -320,6 +329,10 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
             bcf_update_format_string(this->vcf_header,vcf_record, "MI", &mi_str, 1);
         
         }
+        // a locus without any read has empty allele sequences, the same as an allele where the whole repeat is deleted.
+        // before, they were both turned into the anchor base below, so a locus with no reads came out as 1/1 (a homozygous deletion of
+        // the whole repeat). I check the read count first: no reads means no genotype (./.) and no ALT allele
+        bool no_reads = std::accumulate(recordInfo.cluster_sizes.begin(), recordInfo.cluster_sizes.end(), 0) == 0;
         for (size_t i = 0; i < sorted_sequences.size(); ++i) {
             if (sorted_sequences[i].empty()){
                 sorted_sequences[i] = recordInfo.reference_seq[0];
@@ -331,6 +344,9 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         // alleles that are not the reference (each one once, in the same order as genotypeAllele_reads gives the indices)
         std::vector<std::string> vcf_alleles = {recordInfo.reference_seq};
         for (size_t i = 0; i < sorted_sequences.size(); ++i) {
+            if (no_reads) {
+                break;
+            }
             if (sorted_sequences[i] != recordInfo.reference_seq && std::find(vcf_alleles.begin() + 1, vcf_alleles.end(), sorted_sequences[i]) == vcf_alleles.end()) {
                 vcf_alleles.push_back(sorted_sequences[i]);
             }
@@ -342,6 +358,10 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         bcf_update_alleles(this->vcf_header, vcf_record, vcf_alleles_ptr.data(), vcf_alleles_ptr.size());
 
         std::vector<int16_t> genotype = genotypeAllele_reads(recordInfo.reference_seq, sorted_sequences);
+        if (no_reads) {
+            // no reads: every allele of the genotype is missing (written as ./.)
+            std::fill(genotype.begin(), genotype.end(), -1);
+        }
         std::vector<int> tmpia;
    
         // Resize tmpia to accommodate the number of alleles
@@ -393,6 +413,45 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         int ret = bcf_update_format_string(this->vcf_header, vcf_record, "SP", spans, bcf_hdr_nsamples(this->vcf_header));
         if (ret != 0){
             spdlog::error("Error updating SP field");
+        }
+
+        // methylation of each allele, in the same order as CN (both alleles are written also if the genotype is homozygous,
+        // because the two haplotypes can have the same sequence but a different methylation, e.g. imprinted loci)
+        if (this->methylation) {
+            std::string meth_fractions = "";
+            std::string meth_cpgs = "";
+            std::string meth_reads = "";
+            size_t n_meth_alleles = std::max<size_t>(indices.size(), 1);
+            for (size_t i = 0; i < n_meth_alleles; ++i) {
+                size_t allele_idx = i < indices.size() ? indices[i] : 0;
+                // with only one cluster (e.g. male chrX) the second allele is the first one, like for CN
+                if (allele_idx >= recordInfo.alleles_methylation.size() && !recordInfo.alleles_methylation.empty()) {
+                    allele_idx = 0;
+                }
+                std::string fraction = ".";
+                std::string cpgs = ".";
+                std::string meth_read_count = ".";
+                if (allele_idx < recordInfo.alleles_methylation.size()) {
+                    const MethylationStats& stats = recordInfo.alleles_methylation[allele_idx];
+                    fraction = tandemtwister::format_methylation_fraction(stats);
+                    cpgs = std::to_string(stats.n_cpg);
+                    meth_read_count = std::to_string(stats.n_reads);
+                }
+                if (i > 0) {
+                    meth_fractions += ",";
+                    meth_cpgs += ",";
+                    meth_reads += ",";
+                }
+                meth_fractions += fraction;
+                meth_cpgs += cpgs;
+                meth_reads += meth_read_count;
+            }
+            const char* mf_str = meth_fractions.c_str();
+            const char* mc_str = meth_cpgs.c_str();
+            const char* mr_str = meth_reads.c_str();
+            bcf_update_format_string(this->vcf_header, vcf_record, "MF", &mf_str, 1);
+            bcf_update_format_string(this->vcf_header, vcf_record, "MC", &mc_str, 1);
+            bcf_update_format_string(this->vcf_header, vcf_record, "MR", &mr_str, 1);
         }
 
         // toatal number of reads in the clusters sum tmpia
@@ -474,7 +533,8 @@ void TandemTwister::writeRecordsToVcfAssembly(std::vector<vcfRecordInfoAssembly>
         bcf_update_id(this->vcf_header, vcf_record, recordInfo.region.c_str());
         const char * allele[2] = {recordInfo.ref_seq.c_str(),recordInfo.allele_seq.c_str() };
         bcf_update_alleles(this->vcf_header,vcf_record, allele, 2);
-        vcf_record->pos = recordInfo.start_pos;
+        // same as for the reads: ref_seq comes from the 1-based region string chr:start_pos-end_pos, so the 0-based POS is start_pos - 1
+        vcf_record->pos = recordInfo.start_pos > 0 ? recordInfo.start_pos - 1 : 0;
         vcf_record->rid = this->contig_lines[recordInfo.chr];
         // update the contig information
         bcf_update_info_string(this->vcf_header, vcf_record, "TR_type", recordInfo.TR_type.c_str());

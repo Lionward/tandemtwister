@@ -38,6 +38,7 @@ this code was made available only for reviewing purposes. it is not allowed to b
 #include <htslib/tbx.h>
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
+#include "Methylation.hpp"
 using namespace std;
 
 struct Interval {
@@ -64,6 +65,13 @@ struct Interval {
     }
 };
 
+// the span of a read in the window around a tandem repeat and its mismatches to the reference (position, base 0-3), for the local phasing
+struct ReadSnvObservations {
+    uint32_t ref_start = 0;
+    uint32_t ref_end = 0;
+    std::vector<std::pair<uint32_t, uint8_t>> mismatches = {};
+};
+
 struct regionResult {
     std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> clusters = {};
     std::vector<std::pair<std::string, std::vector<Interval>>>  noise_cluster = {};
@@ -75,6 +83,8 @@ struct regionResult {
     // motif path of each allele, taken from the abPOA consensus of the cluster (empty if abPOA was not used)
     // I keep it here so process_chunk_reads does not need to run findBestPath on the same sequence again
     std::vector<std::vector<Interval>> assembly_paths = {};
+    // CpG methylation of each cluster (same order as the clusters), only filled with -meth
+    std::vector<MethylationStats> methylation = {};
     regionResult(
         std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> clusters,
         std::vector<std::pair<std::string, std::vector<Interval>>> noise_cluster,
@@ -135,6 +145,8 @@ struct vcfRecordInfoReads {
     uint32_t ref_CN;
     uint32_t numReadsInRegion;
     std::vector<std::uint16_t> cluster_sizes;
+    // CpG methylation of each allele (same order as alleles_CN), only filled with -meth
+    std::vector<MethylationStats> alleles_methylation = {};
     vcfRecordInfoReads(const std::string &region,
                 const std::vector<std::string> &motifs,
                 const std::vector<std::vector<uint16_t>> &motif_occurrences_alleles,
@@ -260,6 +272,11 @@ public:
     std::string reads_type = "CCS"; // type of reads CLR , CCS or ONTa
     bool use_abpoa = false; // if 1 then build the alleles with abPOA (only for CLR and ONT reads)
     int abpoa_max_cons = 2; // the number of consensus sequences abPOA should return for the whole region (1 or 2)
+    bool methylation = false; // if 1 then report the CpG methylation (5mC from the MM/ML tags) of each allele
+    uint32_t meth_flank = 0; // number of read bases on each side of the cut read that are also used for the methylation
+    bool local_phasing = false; // if 1 then the reads are phased with the SNVs in the flanks and the phase is used for the clustering (-lp)
+    uint32_t local_phasing_window = 10000; // the size of each flank for the local phasing in bp (-lpw)
+    float local_phasing_weight = 4.0; // the weight of the phase column in the clustering (-lpwt)
     uint16_t  tanCon = 2; // the number of consecutive intervals to be considered a tandem run "2*motif_size"
     std::ofstream outfile;
     std::ofstream outfile_cutReads;
@@ -275,7 +292,7 @@ public:
     uint16_t minReadsInRegion = 2;
     uint16_t quality_score = 10;
     std::string analysis_type = "";
-    std::string version = "v0.3.0";
+    std::string version = "v0.4.0";
     std::string commandline ="";
     uint16_t verbose = 0;
     std::vector<float> motif_match_ratio = {0,1.,1.,1,0.55,0.5,0.65,0.55,0.625,0.65,0.5};
@@ -348,7 +365,7 @@ public:
         regionResult processLongReads(samFile* &fp, hts_itr_t* &iter,const size_t start_pos, const size_t end_pos, const std::string& region, 
                                     std::vector<std::string>& motifs,uint16_t motif_size, std::string &chr,
                                     std::vector<std::pair<uint32_t, uint32_t>> &tandem_runs,
-                                    std::string &cut_reads_fasta, const std::vector<uint16_t>& lcp);
+                                    std::string &cut_reads_fasta, const std::vector<uint16_t>& lcp, faidx_t* fai);
         void get_hp_tag(uint8_t *&hp_tag, bam1_t *reads, uint32_t &hp_value);
         void harmonizePhaseBlocks(std::vector<std::tuple<std::string, std::vector<Interval>, uint8_t>> &reads_intervals, const arma::mat &region_features,
                                   const std::unordered_map<std::string, int64_t> &read_phase_block, const std::string &region);
@@ -370,7 +387,8 @@ public:
                                         std::vector<std::pair<std::string, std::vector<Interval>>>& noise_cluster, 
                                         arma::mat &region_features, 
                                         uint16_t motif_size,
-                                        bool &haplody);
+                                        bool &haplody,
+                                        const arma::mat &extra_features = arma::mat());
         // Motif genotyper functions
         std::vector<Interval> findBestPath(std::string &seq, std::vector<std::string> &motifs, 
                                             uint16_t matchScore, int16_t mismatchPenalty, int16_t gapPenalty, const std::vector<uint16_t> &lcp);
@@ -399,12 +417,18 @@ public:
         std::vector<std::vector<Interval>> findAllTandemRuns(const std::vector<Interval>& intervals, const std::vector<std::string>& motifs, const std::string& sequence);
         bool IsMotifRun(const std::vector<Interval> & intervals, const std::vector<uint16_t>& motif_lengths); //, const unsigned int motif_size
         
+ // local phasing functions (LocalPhasing.cpp)
+        void collectFlankMismatches(bam1_t* read, const std::string& window_ref, uint32_t window_start,
+                                    uint32_t tr_start, uint32_t tr_end, ReadSnvObservations& observations);
+        std::vector<double> localPhaseScores(const std::vector<ReadSnvObservations>& observations, const std::string& region);
+
         // phasing functions 
         std::tuple<std::vector<std::vector<uint16_t>>, std::vector<uint16_t>> runDBSCAN(const arma::mat &features_matrix_stdandarized,float eps, uint16_t minPts);
         void cluster_reads(arma::mat &region_features,std::vector<std::tuple<std::string,std::vector<Interval>,uint8_t>> &reads_intervals,
                                                             std::vector<std::vector<std::tuple<std::string,std::vector<Interval>,std::string>>> &final_clusters ,
                                                             std::vector<std::pair<std::string,std::vector<Interval>>> & noise_cluster,
-                                                            uint16_t motif_length);
+                                                            uint16_t motif_length,
+                                                            const arma::mat &extra_features = arma::mat());
         arma::mat standardizeMatrix(arma::mat mmatrix);
         std::vector<uint16_t> removeOutlierReadsZScore(const arma::mat &data, float zThreshold, uint16_t columnIdx);
         float calculateFeatureMeanInCluster(const std::vector<uint16_t>& cluster, const arma::mat &region_features, uint16_t dataIndex);

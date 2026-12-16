@@ -238,6 +238,15 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
         this->cluster_iter = this->cluster_iter == 0 ? 1 : this->cluster_iter;
         // abPOA is on by default for CLR and ONT reads (it is not used for CCS reads also if it is set)
         this->use_abpoa = getArg<bool>(args, "-abpoa", "--use_abpoa", (reads_type == "CLR" || reads_type == "ONT"));
+        // local phasing with the SNVs in the flanks, the phase is one extra column for the clustering (LocalPhasing.cpp)
+        // on by default for ONT and CLR in the germline mode: on chr20 of HG002 (ONT) it removed most of the stutter alleles of the STRs
+        // (82.7% -> 89.0% exact) without HP tags. CCS and the somatic mode are not tested with it yet, so there it stays off
+        this->local_phasing = getArg<bool>(args, "-lp", "--local_phasing", (this->analysis_type == "germline" && (reads_type == "CLR" || reads_type == "ONT")));
+        this->local_phasing_window = getArg<uint32_t>(args, "-lpw", "--local_phasing_window", 10000);
+        this->local_phasing_weight = getArg<float>(args, "-lpwt", "--local_phasing_weight", 4.0);
+        if (this->local_phasing_weight < 0) {
+            through_error(args,"Error: the weight of the local phasing should be positive");
+        }
         this->abpoa_max_cons = getArg<int>(args, "-abpoa_cons", "--abpoa_max_cons", 2);
         if (this->abpoa_max_cons < 1) {
             this->abpoa_max_cons = 1;
@@ -246,6 +255,9 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
             this->abpoa_max_cons = 2;
         }
         this->keep_cut_sequence = getArg<bool>(args, "-kcr", "--keepCutReads", false);
+        // methylation needs the MM/ML tags of the reads, so it is off by default
+        this->methylation = getArg<bool>(args, "-meth", "--methylation", false);
+        this->meth_flank = getArg<uint32_t>(args, "-mflank", "--meth_flank", 0);
         this->remove_outliers_zscore = getArg<bool>(args, "-roz", "--removeOutliersZscore", false);
         this->refineTrRegions = getArg<bool>(args, "-rtr", "--refineTrRegions", false);
         this->minPts_frac = getArg<float>(args, "-minPF", "--minPts_frac", 0.12);

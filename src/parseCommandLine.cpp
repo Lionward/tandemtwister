@@ -75,6 +75,10 @@ const std::vector<OptionInfo> kAllOptions = {
     {{"-btg", "--bamIsTagged"}, "Treat BAM as pre-tagged/phased (default: false)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-qs", "--quality_score"}, "Minimum read quality score (default: 10, max: 60)", "Read Extraction", false, true, {"germline", "somatic"}},
     
+    // Methylation (germline/somatic only)
+    {{"-meth", "--methylation"}, "Report the CpG 5mC methylation of each allele from the MM/ML tags (default: false)", "Methylation", false, true, {"germline", "somatic"}},
+    {{"-mflank", "--meth_flank"}, "Read bases on each side of the TR also used for the methylation (default: 0)", "Methylation", false, true, {"germline", "somatic"}},
+    
     // Reference-based Correction (germline/somatic only)
     {{"-rtr", "--refineTrRegions"}, "Refine tandem repeat regions (default: false)", "Reference-based Correction Parameters", false, true, {"germline", "somatic"}},
     {{"-tanCon", "--tandem_run_threshold"}, "Maximum bases for merging tandem-repeat runs (default: 2 × motif size)", "Reference-based Correction Parameters", false, true, {"germline", "somatic"}},
@@ -90,6 +94,9 @@ const std::vector<OptionInfo> kAllOptions = {
     {{"-roz", "--removeOutliersZscore"}, "Remove outliers before phasing (default: false)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-abpoa", "--use_abpoa"}, "Build the alleles with abPOA, only for CLR/ONT (default: true for CLR/ONT)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-abpoa_cons", "--abpoa_max_cons"}, "Number of abPOA consensus sequences per region, 1 or 2 (default: 2)", "Clustering", false, true, {"germline", "somatic"}},
+    {{"-lp", "--local_phasing"}, "Phase the reads with the SNVs in the flanks of the TR and use the phase for the clustering (default: true for germline CLR/ONT, false otherwise)", "Clustering", false, true, {"germline", "somatic"}},
+    {{"-lpw", "--local_phasing_window"}, "Size of each flank for the local phasing in bp (default: 10000)", "Clustering", false, true, {"germline", "somatic"}},
+    {{"-lpwt", "--local_phasing_weight"}, "Weight of the phase in the clustering (default: 4.0)", "Clustering", false, true, {"germline", "somatic"}},
     
     // General
     {{"-v", "--verbose"}, "Verbosity level (0: error, 1: critical, 2: info, 3: debug)", "General", false, false, {}},
@@ -260,6 +267,7 @@ void printCommandDoc(const std::string& command, const std::string& activeComman
         "Read Extraction",
         "Reference-based Correction Parameters",
         "Clustering",
+        "Methylation",
         "General"
     };
     

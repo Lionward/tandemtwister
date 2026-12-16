@@ -235,9 +235,21 @@ Run `tandemtwister` from an activated environment using the command-first interf
   <li><code>-roz, --removeOutliersZscore</code>: Remove outlier reads for phasing based on Z-score (Default: false)</li>
   <li><code>-abpoa, --use_abpoa</code>: Build the alleles with abPOA (partial order alignment) from all reads of a cluster instead of using one read of the cluster as the allele. Only used for CLR/ONT reads (CLR/ONT Default: true)</li>
   <li><code>-abpoa_cons, --abpoa_max_cons</code>: Number of abPOA consensus sequences built from all reads of a region before the clustering, 1 or 2 (Default: 2)</li>
+  <li><code>-lp, --local_phasing</code>: Phase the reads of each region with the heterozygous SNVs in the flanks of the tandem repeat and use the phase of each read as one more feature for the clustering. Stutter reads of the long reads come from both haplotypes and a real second allele only from one, so the clustering can tell them apart also without HP tags. Only used when the reads are clustered by their features (not with <code>-btg 1</code> in regions with HP tags). Regions with less than 2 SNVs in the flanks are clustered as before. Switch it off with <code>-lp false</code> (Default: true for <code>germline</code> with CLR/ONT reads, false for CCS reads and the <code>somatic</code> mode)</li>
+  <li><code>-lpw, --local_phasing_window</code>: Size of each flank for the local phasing in bp (Default: 10000)</li>
+  <li><code>-lpwt, --local_phasing_weight</code>: Weight of the phase in the clustering, the other features are standardized (Default: 4.0)</li>
 </ul>
 
 <p><strong>How abPOA is used (CLR/ONT):</strong> all cut reads of a region are first assembled with abPOA into up to two consensus sequences. Each read is aligned to the closest consensus and the read features for the clustering (length, copy number, purity, score, motif occurrences) are taken from this alignment. After the clustering, each cluster is assembled again with abPOA only from its own reads, and this consensus is the reported allele (sequence, copy number and motif path). With phased reads (<code>-btg 1</code>) the clusters come from the HP tags, so the first consensus of all reads is skipped and only the consensus of each cluster is built (faster, same genotypes).</p>
+
+
+#### Methylation Parameters
+<ul>
+  <li><code>-meth, --methylation</code>: Report the CpG methylation (5mC) of each allele in the VCF (fields <code>MF</code>, <code>MC</code>, <code>MR</code>). The reads need base modification tags (<code>MM</code>/<code>ML</code>, e.g. from dorado or from PacBio with 5mC calling) (Default: false)</li>
+  <li><code>-mflank, --meth_flank</code>: Number of read bases on each side of the TR that are also used for the methylation, e.g. to include the CpGs next to a short STR (Default: 0)</li>
+</ul>
+
+<p><strong>How the methylation is computed:</strong> for each read, the 5mC calls (<code>C+m</code>) are read from the <code>MM</code>/<code>ML</code> tags with htslib. Only Cs in a CpG of the read are used, the other modifications (e.g. 5hmC <code>C+h</code> or 6mA <code>A+a</code>) are skipped. The window is the same part of the read that is cut for the genotyping (plus <code>--meth_flank</code> bases on each side). The calls of all reads of a haplotype cluster are pooled: <code>MF</code> is the mean 5mC probability of all CpG calls of the allele, <code>MC</code> the number of CpG calls (CpGs x reads) and <code>MR</code> the number of reads with at least one CpG call. With <code>.</code> mode in the <code>MM</code> tag a CpG that is not listed counts as unmethylated, with <code>?</code> mode it is not used. Both alleles are always written (same order as <code>CN</code>), also for homozygous loci, because the two haplotypes can have the same sequence but a different methylation (e.g. imprinted loci); this is most useful with phased reads (<code>-btg 1</code>).</p>
 
 
 ### Help
@@ -308,6 +320,21 @@ tandemtwister germline \
       <td>Number of reads supporting each allele.</td>
     </tr>
     <tr>
+      <td><code>MF</code></td>
+      <td>FORMAT</td>
+      <td>Mean 5mC probability of the CpGs in the TR for each allele (same order as <code>CN</code>, <code>.</code> if no CpG was called). Only with <code>-meth</code>.</td>
+    </tr>
+    <tr>
+      <td><code>MC</code></td>
+      <td>FORMAT</td>
+      <td>Number of CpG calls (CpGs x reads) used for <code>MF</code> for each allele. Only with <code>-meth</code>.</td>
+    </tr>
+    <tr>
+      <td><code>MR</code></td>
+      <td>FORMAT</td>
+      <td>Number of reads with at least one CpG call used for <code>MF</code> for each allele. Only with <code>-meth</code>.</td>
+    </tr>
+    <tr>
       <td><code>GT</code></td>
       <td>FORMAT</td>
       <td>Genotype; indicates which alleles are present for this sample (e.g., <code>0/1</code>).</td>
@@ -360,7 +387,7 @@ Thank you for acknowledging TandemTwister in your work!
 
 1. **Implementation of a Lookup Table for ONT Input Acceleration:** Integrate a lookup table for ONT input to enhance processing speed, optimizing the tool's performance.
 
-2. **Inclusion of Methylation Information:** Integrate methylation information into the analysis, providing users with additional insights into the epigenetic characteristics of the tandem repeats.
+2. **Methylation per Motif:** the CpG methylation of each allele is already reported with <code>-meth</code>, next is the methylation of each motif span (<code>SP</code>), e.g. to report the CGG units and an AGG interruption separately.
 
 3. **Add Trio-analysis mode** for better genotyping results in Trio samples.
 

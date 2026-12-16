@@ -40,10 +40,12 @@ CXX=g++
 .PHONY: default clean install
 
 # Source files
-SRCS := src/assemblyInput.cpp src/LongReadInput.cpp src/parseCommandLine.cpp src/ConsensusAligner.cpp src/ReadHaplotyper.cpp src/MotifAlignerCounter.cpp src/helper.cpp src/TandemTwisterConstructor.cpp src/creatVcfOutput.cpp src/AbpoaWrapper.cpp src/main.cpp 
+SRCS := src/assemblyInput.cpp src/LongReadInput.cpp src/parseCommandLine.cpp src/ConsensusAligner.cpp src/ReadHaplotyper.cpp src/MotifAlignerCounter.cpp src/helper.cpp src/TandemTwisterConstructor.cpp src/creatVcfOutput.cpp src/AbpoaWrapper.cpp src/LocalPhasing.cpp src/Methylation.cpp src/main.cpp 
 
 # Object files
 OBJS := $(SRCS:.cpp=.o)
+# dependency files written by -MMD, they are included at the end so a change in a header rebuilds every object file that uses it
+DEPS := $(OBJS:.o=.d)
 
 
 # Default target
@@ -70,3 +72,5 @@ install: tandemtwister
 test : tandemtwister
 	@echo "Running tests"
 	@./tandemtwister --germline -b test/example.bam -r test/ref_test.fa  -o test/test_sample -m test/example_tr_regions.bed -sn test -rt CCS -t 1  -s 0
+
+-include $(DEPS)
