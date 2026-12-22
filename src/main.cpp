@@ -1,25 +1,30 @@
 #include "include/TandemTwister.hpp"
 #include <iostream>
+#include <sys/resource.h>
 
+// memory of this process in KB. the peak RSS comes from getrusage (Linux and macOS), the VM size is only known on Linux (0 otherwise)
 void process_mem_usage(double& vm_usage, double& resident_set)
 {
     vm_usage     = 0.0;
     resident_set = 0.0;
 
-    // the two fields we want
-    unsigned long vsize;
-    long rss;
-    {
-        std::string ignore;
-        std::ifstream ifs("/proc/self/stat", std::ios_base::in);
-        ifs >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore
-                >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore
-                >> ignore >> ignore >> vsize >> rss;
+    struct rusage usage;
+    if (getrusage(RUSAGE_SELF, &usage) == 0) {
+        resident_set = static_cast<double>(usage.ru_maxrss);
+#ifdef __APPLE__
+        resident_set /= 1024.0; // macOS gives bytes and not KB
+#endif
     }
 
-    long page_size_kb = sysconf(_SC_PAGE_SIZE) / 1024; // in case x86-64 is configured to use 2MB pages
-    vm_usage = vsize / 1024.0;
-    resident_set = rss * page_size_kb;
+    std::ifstream ifs("/proc/self/stat", std::ios_base::in);
+    std::string ignore;
+    for (int i = 0; i < 22 && ifs; ++i) {
+        ifs >> ignore;
+    }
+    unsigned long vsize = 0;
+    if (ifs >> vsize) {
+        vm_usage = vsize / 1024.0;
+    }
 }
 
 

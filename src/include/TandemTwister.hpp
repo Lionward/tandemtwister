@@ -27,8 +27,12 @@ this code was made available only for reviewing purposes. it is not allowed to b
 #include <sstream>
 #include <chrono>
 #include <unistd.h>
-#include <mlpack/core.hpp>
+#include <armadillo>
 #include <iomanip>
+#include <atomic>
+#include <memory>
+#include <random>
+#include <stdexcept>
 #include <unordered_set>
 #include <map>
 #include <ranges>
@@ -76,23 +80,27 @@ struct regionResult {
     std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> clusters = {};
     std::vector<std::pair<std::string, std::vector<Interval>>>  noise_cluster = {};
     std::vector<std::string> alt_seqs = {};
-    std::vector<uint16_t> indices_consensus_read = {};
+    std::vector<uint32_t> indices_consensus_read = {};
     std::vector<uint32_t> copy_numbers = {};
     std::vector<uint32_t> cn_occurences_in_cluster = {};
-    uint16_t num_reads_covering_TR = 0;
+    uint32_t num_reads_covering_TR = 0;
     // motif path of each allele, taken from the abPOA consensus of the cluster (empty if abPOA was not used)
     // I keep it here so process_chunk_reads does not need to run findBestPath on the same sequence again
     std::vector<std::vector<Interval>> assembly_paths = {};
     // CpG methylation of each cluster (same order as the clusters), only filled with -meth
     std::vector<MethylationStats> methylation = {};
+    // true if the second allele is only a copy of the first one (homozygous or haploid), then its reads must not be counted twice
+    bool second_allele_is_copy = false;
+    // reads that are cut off inside the repeat: they are not used, but there may be an allele that is longer than the reads
+    uint32_t n_not_spanning = 0;
     regionResult(
         std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> clusters,
         std::vector<std::pair<std::string, std::vector<Interval>>> noise_cluster,
         std::vector<std::string> alt_seqs,
-        std::vector<uint16_t> indices_consensus_read,
+        std::vector<uint32_t> indices_consensus_read,
         std::vector<uint32_t> copy_numbers,
         std::vector<uint32_t> cn_occurences_in_cluster,
-        uint16_t num_reads_covering_TR,
+        uint32_t num_reads_covering_TR,
         std::vector<std::vector<Interval>> assembly_paths = {}
     ) : clusters(clusters), noise_cluster(noise_cluster), alt_seqs(alt_seqs), indices_consensus_read(indices_consensus_read),
         copy_numbers(copy_numbers), cn_occurences_in_cluster(cn_occurences_in_cluster), num_reads_covering_TR(num_reads_covering_TR),
@@ -144,9 +152,11 @@ struct vcfRecordInfoReads {
     uint32_t start_pos;
     uint32_t ref_CN;
     uint32_t numReadsInRegion;
-    std::vector<std::uint16_t> cluster_sizes;
+    std::vector<std::uint32_t> cluster_sizes;
     // CpG methylation of each allele (same order as alleles_CN), only filled with -meth
     std::vector<MethylationStats> alleles_methylation = {};
+    bool second_allele_is_copy = false; // see regionResult
+    uint32_t n_not_spanning = 0;        // see regionResult
     vcfRecordInfoReads(const std::string &region,
                 const std::vector<std::string> &motifs,
                 const std::vector<std::vector<uint16_t>> &motif_occurrences_alleles,
@@ -161,7 +171,7 @@ struct vcfRecordInfoReads {
                 const uint32_t &start_pos,
                 const uint32_t &ref_CN,
                 const uint32_t &numReadsInRegion,
-                const std::vector<std::uint16_t> &cluster_sizes
+                const std::vector<std::uint32_t> &cluster_sizes
                )
         : region(region),
         motifs(motifs),
@@ -234,6 +244,9 @@ struct vcfRecordInfoAssembly {
 };
 
 
+// memory of this process in KB (main.cpp)
+void process_mem_usage(double& vm_usage, double& resident_set);
+
 class TandemTwister {
 public:
     //input arguments Files
@@ -291,8 +304,9 @@ public:
     uint16_t motif_threashold_size = 0;
     uint16_t minReadsInRegion = 2;
     uint16_t quality_score = 10;
+    uint32_t max_reads = 200; // the maximal number of reads per region, randomly selected (0 = all reads, the default for somatic)
     std::string analysis_type = "";
-    std::string version = "v0.4.0";
+    std::string version = "v0.4.1";
     std::string commandline ="";
     uint16_t verbose = 0;
     std::vector<float> motif_match_ratio = {0,1.,1.,1,0.55,0.5,0.65,0.55,0.625,0.65,0.5};
@@ -325,7 +339,7 @@ public:
     const std::string &region,
     std::vector<uint32_t> copy_numbers,
     uint16_t CN_reference_all_runs,
-    uint16_t num_reads_covering_TR
+    uint32_t num_reads_covering_TR
     );
     private:
         samFile* fp = NULL;
@@ -371,8 +385,8 @@ public:
                                   const std::unordered_map<std::string, int64_t> &read_phase_block, const std::string &region);
 
         //void process_chunk_ONT(const std::vector<std::tuple<std::string,std::string>>& chunk,  hts_idx_t* idx, bam_hdr_t* h, samFile* fp, faidx_t *fai);
-        std::tuple<uint32_t, uint32_t, uint16_t> findMostOccurringCopyNumber(const std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>& cluster);
-        std::tuple<uint32_t, uint32_t, uint16_t> findMedianCopyNumber(const std::vector<std::pair<std::string, std::vector<Interval>>>& cluster);
+        std::tuple<uint32_t, uint32_t, uint32_t> findMostOccurringCopyNumber(const std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>& cluster);
+        std::tuple<uint32_t, uint32_t, uint32_t> findMedianCopyNumber(const std::vector<std::pair<std::string, std::vector<Interval>>>& cluster);
 
         std::vector<std::pair<uint32_t, uint32_t>> cut_read_in_TR_region(const  uint32_t reference_start,  uint32_t* cigar_data, size_t cigar_length,
                                                                         const std::vector<std::pair<uint32_t,uint32_t> > &tandem_runs);
@@ -423,15 +437,15 @@ public:
         std::vector<double> localPhaseScores(const std::vector<ReadSnvObservations>& observations, const std::string& region);
 
         // phasing functions 
-        std::tuple<std::vector<std::vector<uint16_t>>, std::vector<uint16_t>> runDBSCAN(const arma::mat &features_matrix_stdandarized,float eps, uint16_t minPts);
+        std::tuple<std::vector<std::vector<uint32_t>>, std::vector<uint32_t>> runDBSCAN(const arma::mat &features_matrix_stdandarized,float eps, uint16_t minPts);
         void cluster_reads(arma::mat &region_features,std::vector<std::tuple<std::string,std::vector<Interval>,uint8_t>> &reads_intervals,
                                                             std::vector<std::vector<std::tuple<std::string,std::vector<Interval>,std::string>>> &final_clusters ,
                                                             std::vector<std::pair<std::string,std::vector<Interval>>> & noise_cluster,
                                                             uint16_t motif_length,
                                                             const arma::mat &extra_features = arma::mat());
         arma::mat standardizeMatrix(arma::mat mmatrix);
-        std::vector<uint16_t> removeOutlierReadsZScore(const arma::mat &data, float zThreshold, uint16_t columnIdx);
-        float calculateFeatureMeanInCluster(const std::vector<uint16_t>& cluster, const arma::mat &region_features, uint16_t dataIndex);
+        std::vector<uint32_t> removeOutlierReadsZScore(const arma::mat &data, float zThreshold, uint16_t columnIdx);
+        float calculateFeatureMeanInCluster(const std::vector<uint32_t>& cluster, const arma::mat &region_features, uint16_t dataIndex);
 
 
 };

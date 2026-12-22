@@ -8,20 +8,35 @@ help:
 # abPOA headers are in src/include/abpoa/ (the bioconda package of abpoa only has the library: conda install -c bioconda abpoa)
 ABPOA_INC := src/include/abpoa
 
+# macOS (Apple Silicon and Intel) uses Apple's own compiler (xcode-select --install), Linux uses g++
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S), Darwin)
+CXX := /usr/bin/clang++
+# the conda headers are system headers here: Apple clang has other warnings than g++, they should not stop the build
+PLATFORM_FLAGS := -O3 -g -Wall -Wextra -Wno-unknown-pragmas
+INCLUDE_FLAG := -isystem
+# conda sets these for its own compiler, with Apple clang they mix two C++ libraries
+unexport CPATH LIBRARY_PATH SDKROOT CPLUS_INCLUDE_PATH
+else
+CXX := g++
+PLATFORM_FLAGS := -funroll-loops -ftree-vectorize -fopenmp -Wall -Wextra -Werror -O3 -g -mtune=native -Wno-unknown-pragmas
+INCLUDE_FLAG := -I
+endif
+
 # Check if CONDA_PREFIX is set
 .DEFAULT_GOAL := default
 ifndef CONDA_PREFIX
-	HTSLIB_CHECK := $(shell if [ -e "/usr/local/lib/libhts.so" ]; then echo 1; else echo 0; fi)
+	HTSLIB_CHECK := $(shell if [ -e "/usr/local/lib/libhts.so" ] || [ -e "/usr/local/lib/libhts.dylib" ]; then echo 1; else echo 0; fi)
 ifeq ($(HTSLIB_CHECK), 1)
 	# Use system htslib
-CXXFLAGS=-std=c++20 -Wall -Wextra -Werror -O3 -g -mtune=native -I/usr/local/include -I$(ABPOA_INC)
-LDFLAGS=-lhts -labpoa -lz -lpthread -lm -Wl,-rpath=/usr/local/lib -L/usr/local/lib
+CXXFLAGS=-std=c++20 $(PLATFORM_FLAGS) $(INCLUDE_FLAG) /usr/local/include -I$(ABPOA_INC)
+LDFLAGS=-lhts -labpoa -larmadillo -lz -lpthread -lm -Wl,-rpath,/usr/local/lib -L/usr/local/lib
 else
 	$(error CONDA_PREFIX not set and htslib library not found in system)
 endif
 else
 # Check if htslib library exists in the Conda environment
-HTSLIB_CHECK := $(shell if [ -e "$(CONDA_PREFIX)/lib/libhts.so" ]; then echo 1; else echo 0; fi)
+HTSLIB_CHECK := $(shell if [ -e "$(CONDA_PREFIX)/lib/libhts.so" ] || [ -e "$(CONDA_PREFIX)/lib/libhts.dylib" ]; then echo 1; else echo 0; fi)
 ifeq ($(HTSLIB_CHECK), 0)
 	$(error htslib library not found in CONDA_PREFIX)
 endif
@@ -32,11 +47,10 @@ ifeq ($(ABPOA_CHECK), 0)
 $(error abpoa library not found in CONDA_PREFIX, install it with: conda install -c bioconda abpoa)
 endif
 # Use Conda htslib and abpoa
-CXXFLAGS=-std=c++23  -funroll-loops -ftree-vectorize -fopenmp  -Wall -Wextra -Werror -O3 -g -mtune=native -Wno-unknown-pragmas -I$(CONDA_PREFIX)/include -I$(ABPOA_INC)
-LDFLAGS=-lhts -lfmt -Wl,-rpath=$(CONDA_PREFIX)/lib -L$(CONDA_PREFIX)/lib $(ABPOA_LIB) -lz -lpthread -lm
+CXXFLAGS=-std=c++23 $(PLATFORM_FLAGS) $(INCLUDE_FLAG) $(CONDA_PREFIX)/include -I$(ABPOA_INC)
+LDFLAGS=-lhts -lfmt -larmadillo -Wl,-rpath,$(CONDA_PREFIX)/lib -L$(CONDA_PREFIX)/lib $(ABPOA_LIB) -lz -lpthread -lm
 endif
 
-CXX=g++
 .PHONY: default clean install
 
 # Source files
@@ -71,6 +85,6 @@ install: tandemtwister
 
 test : tandemtwister
 	@echo "Running tests"
-	@./tandemtwister --germline -b test/example.bam -r test/ref_test.fa  -o test/test_sample -m test/example_tr_regions.bed -sn test -rt CCS -t 1  -s 0
+	@bash test/run_tests.sh ./tandemtwister
 
 -include $(DEPS)

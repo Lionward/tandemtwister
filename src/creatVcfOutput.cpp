@@ -50,6 +50,7 @@ void TandemTwister::createVcfHeader(){
     bcf_hdr_append(this->vcf_header, "##FORMAT=<ID=SP,Number=1,Type=String,Description=\"Span of the TR for the allele(s)\">");
 
     if (this->analysis_type == "somatic" || this->analysis_type == "germline"){
+        bcf_hdr_append(this->vcf_header, "##INFO=<ID=NOT_SPANNING,Number=1,Type=Integer,Description=\"Number of reads that are cut off inside the TR (not used), an allele may be longer than reported. Only written if there are such reads\">");
         bcf_hdr_append(this->vcf_header, "##FORMAT=<ID=DP,Number=1,Type=String,Description=\"Number of Reads supporting each allele\">");
         // the methylation fields are only in the header if they are written (-meth)
         if (this->methylation) {
@@ -156,7 +157,7 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
     */
     htsFile* vcf_temp = hts_open(vcf_file.c_str(), "w");
     if (vcf_temp == NULL){
-        spdlog::error("Error opening VCF file");
+        throw std::runtime_error("could not open the temporary VCF file " + vcf_file);
     }
     // add the header to the file
     if (bcf_hdr_write(vcf_temp, this->vcf_header) != 0) {
@@ -171,50 +172,26 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         bcf_update_id(this->vcf_header, vcf_record, recordInfo.region.c_str());
 
         bool homozygous = false;
-        std::vector<char*> alleles;
-        std::vector<std::string> allele_strings;
+        // sort the alleles: the alleles that are the same as the reference come first, the others keep their order
+        const size_t n_alleles = recordInfo.alleles_seq.size();
+        std::vector<size_t> indices(n_alleles);
+        std::iota(indices.begin(), indices.end(), 0);
+        std::stable_partition(indices.begin(), indices.end(), [&](size_t i) { return recordInfo.alleles_seq[i] == recordInfo.reference_seq; });
 
-        for (size_t i = 0; i < recordInfo.motifs_intervals_alleles.size(); ++i) {
-            std::string allele_str = get_motifs_list(recordInfo.motifs_intervals_alleles[i]);
-            allele_strings.push_back(allele_str);
-            alleles.push_back(strdup(allele_strings.back().c_str()));
-        }
-
-        // sort the alleles based on their similarity to the reference sequence
-        std::vector<size_t> indices(alleles.size());
-        std::vector<size_t> move_to_beginning;
-        std::vector<char*> sorted_alleles(alleles.size());
-        std::vector<int> sorted_alleles_CN(recordInfo.alleles_CN.size());
-        std::vector<std::vector<uint16_t>> sorted_motif_occurrences_alleles(recordInfo.motif_occurrences_alleles.size());
-        std::vector<std::vector<std::string>> sorted_motifs_intervals_alleles(recordInfo.motifs_intervals_alleles.size());
-        std::vector<std::string> sorted_sequences(recordInfo.alleles_seq.size());
-
-        for (size_t i = 0; i < recordInfo.alleles_seq.size(); ++i) {
-            if (recordInfo.alleles_seq[i] == recordInfo.reference_seq) {
-                move_to_beginning.push_back(i);
-            }
-        }
-        for (size_t i = 0; i < recordInfo.alleles_seq.size(); ++i) {
-            indices[i] = i;
-        }
-
-        for (size_t i = 0; i < move_to_beginning.size(); ++i) {
-            std::swap(indices[move_to_beginning[i]], indices[i] );
-        }
-        
-        for (size_t i = 0; i < indices.size(); ++i) {
-            sorted_alleles[i] = alleles[indices[i]];
-            sorted_alleles_CN[i] = recordInfo.alleles_CN[indices[i]];
-            sorted_motif_occurrences_alleles[i] = recordInfo.motif_occurrences_alleles[indices[i]];
-            sorted_motifs_intervals_alleles[i] = recordInfo.motifs_intervals_alleles[indices[i]];
+        // every field of the record uses this order, also DP (before DP kept the order of the clusters, so the reads were given to the wrong allele)
+        std::vector<int> sorted_alleles_CN(n_alleles);
+        std::vector<std::vector<uint16_t>> sorted_motif_occurrences_alleles(n_alleles);
+        std::vector<std::vector<std::string>> sorted_motifs_intervals_alleles(n_alleles);
+        std::vector<std::string> sorted_sequences(n_alleles);
+        std::vector<int32_t> sorted_cluster_sizes(n_alleles, 0);
+        for (size_t i = 0; i < n_alleles; ++i) {
+            sorted_alleles_CN[i] = recordInfo.alleles_CN.at(indices[i]);
+            sorted_motif_occurrences_alleles[i] = recordInfo.motif_occurrences_alleles.at(indices[i]);
+            sorted_motifs_intervals_alleles[i] = recordInfo.motifs_intervals_alleles.at(indices[i]);
             sorted_sequences[i] = recordInfo.alleles_seq[indices[i]];
+            sorted_cluster_sizes[i] = static_cast<int32_t>(recordInfo.cluster_sizes.at(indices[i]));
         }
 
-        // 
-  
-        alleles.insert(alleles.begin(), strdup(recordInfo.reference_seq.c_str()));
-        std::vector<const char*> const_alleles(alleles.begin(), alleles.end());
-        bcf_update_alleles(this->vcf_header, vcf_record, const_alleles.data(), const_alleles.size());
         // the REF is fetched with the region string chr:start_pos-end_pos, which faidx reads as 1-based, so REF begins at the
         // 1-based position start_pos (the anchor base before the repeat). htslib wants the 0-based position here, that is start_pos - 1.
         // before it was start_pos, so POS was one base too far right and REF did not match the reference at POS (bcftools norm -c showed it for every record)
@@ -234,6 +211,11 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         bcf_update_info_string(this->vcf_header, vcf_record, "MOTIFS", motifs.c_str());
         bcf_update_info_string(this->vcf_header, vcf_record, "UNIT_LENGTH_AVG", std::to_string(unit_length).c_str());
 
+        if (recordInfo.n_not_spanning > 0) {
+            const int32_t n_not_spanning = static_cast<int32_t>(recordInfo.n_not_spanning);
+            bcf_update_info_int32(this->vcf_header, vcf_record, "NOT_SPANNING", &n_not_spanning, 1);
+        }
+
         // the REF and ALT alleles are set further down (after the empty alleles are replaced)
 
 
@@ -248,6 +230,11 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         std::string CN_ref = std::to_string(recordInfo.ref_CN);
         if (this->somatic){
             std::string motif_ids_allesles = "";
+            // only one allele was found: MI, DP and SP are written once, like in the germline mode (before its reads were counted twice)
+            if (recordInfo.second_allele_is_copy) {
+                homozygous = true;
+                sorted_motif_occurrences_alleles.resize(1);
+            }
 
             for (size_t i = 0; i < sorted_motif_occurrences_alleles.size(); ++i) {
                 std::string motif_ids = get_motif_ids_str(sorted_motif_occurrences_alleles[i]);
@@ -377,18 +364,9 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         
         bcf_update_genotypes(this->vcf_header, vcf_record, tmpia.data(), tmpia.size());
 
-        std::string cluster_sizes = "";
-        if (homozygous) {
-            tmpia[0] = recordInfo.cluster_sizes[0];
-            bcf_update_format_int32(this->vcf_header, vcf_record, "DP", tmpia.data(), 1);
-        } else {
-            for (size_t i = 0; i < recordInfo.cluster_sizes.size(); ++i) {
-            tmpia[i] = recordInfo.cluster_sizes[i];
-            }
-
-            // update the cluster sizes which is the number of reads supporting each allele
-            bcf_update_format_int32(this->vcf_header, vcf_record, "DP", tmpia.data(), recordInfo.cluster_sizes.size());
-        }
+        // the number of reads supporting each allele, in the same order as CN
+        const size_t n_depths = homozygous ? 1 : sorted_cluster_sizes.size();
+        bcf_update_format_int32(this->vcf_header, vcf_record, "DP", sorted_cluster_sizes.data(), static_cast<int>(n_depths));
         
         // update the span of the TR on each allele
         std::string span = "";
@@ -454,13 +432,12 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
             bcf_update_format_string(this->vcf_header, vcf_record, "MR", &mr_str, 1);
         }
 
-        // toatal number of reads in the clusters sum tmpia
-        auto nReadsClusters = std::accumulate(recordInfo.cluster_sizes.begin(), recordInfo.cluster_sizes.end(), 0);
-        
-        int32_t tmpi = 0; 
-        for (size_t i = 0; i < recordInfo.cluster_sizes.size(); ++i) {
-            tmpi += recordInfo.cluster_sizes[i];
+        // total number of reads in the clusters (the reads of a copied allele are only counted once)
+        int32_t nReadsClusters = std::accumulate(sorted_cluster_sizes.begin(), sorted_cluster_sizes.end(), 0);
+        if (recordInfo.second_allele_is_copy) {
+            nReadsClusters = sorted_cluster_sizes[0];
         }
+        int32_t tmpi = 0;
 
         if (nReadsClusters >= 8) { // consider changing this to a parameter
             tmpi = bcf_hdr_id2int(this->vcf_header, BCF_DT_ID, "PASS");
@@ -473,7 +450,6 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         if (bcf_write1(vcf_temp, this->vcf_header, vcf_record) != 0) {
             fprintf(stderr, "Error writing VCF record temp.\n");
             bcf_destroy(vcf_record);
-            hts_close(vcf_temp);
             continue;
         }
  
@@ -521,7 +497,7 @@ void TandemTwister::writeRecordsToVcfAssembly(std::vector<vcfRecordInfoAssembly>
     */
     htsFile* vcf_temp = hts_open(vcf_file.c_str(), "w");
     if (vcf_temp == NULL){
-        spdlog::error("Error opening VCF file");
+        throw std::runtime_error("could not open the temporary VCF file " + vcf_file);
     }
     if (bcf_hdr_write(vcf_temp, this->vcf_header) != 0) {
         fprintf(stderr, "Error writing VCF header.\n");
@@ -554,13 +530,15 @@ void TandemTwister::writeRecordsToVcfAssembly(std::vector<vcfRecordInfoAssembly>
             return sum + motif.length();
         }) / recordInfo.motifs.size();
 
-        bcf_update_info_int32(this->vcf_header, vcf_record, "UNIT_LENGTH", &unit_length, 1);
-        const char* allele_cn = std::to_string(recordInfo.allele_CN).c_str();
+        // UNIT_LENGTH_AVG is the name in the header, with another name htslib doesn't write the field
+        bcf_update_info_string(this->vcf_header, vcf_record, "UNIT_LENGTH_AVG", std::to_string(unit_length).c_str());
+        const std::string allele_cn_str = std::to_string(recordInfo.allele_CN);
+        const char* allele_cn = allele_cn_str.c_str();
         std::string ref_CN = std::to_string(recordInfo.ref_CN);
         bcf_update_format_string(this->vcf_header, vcf_record, "CN", &allele_cn, 1);
         bcf_update_info_string(this->vcf_header, vcf_record, "CN_ref", ref_CN.c_str());
         
-        uint32_t *tmpia = (uint32_t*)malloc(bcf_hdr_nsamples(this->vcf_header)*1*sizeof(uint32_t));
+        std::vector<int32_t> tmpia(bcf_hdr_nsamples(this->vcf_header), bcf_gt_missing);
 
         // Set genotypes for each sample
         uint16_t genotype = genotype_allele_assembly(recordInfo.motif_occurrences_ref, recordInfo.motif_occurrences_allele);
@@ -576,7 +554,7 @@ void TandemTwister::writeRecordsToVcfAssembly(std::vector<vcfRecordInfoAssembly>
                 break;
         }
 
-        bcf_update_genotypes(this->vcf_header, vcf_record, tmpia, bcf_hdr_nsamples(this->vcf_header) *1);
+        bcf_update_genotypes(this->vcf_header, vcf_record, tmpia.data(), tmpia.size());
         std::string spanREF = formatStringIntervals(recordInfo.motifs_intervals_ref);
         if (spanREF.empty()){
             spanREF = ".";

@@ -1,3 +1,4 @@
+#include "include/FlankAnchor.hpp"
 #include "include/TandemTwister.hpp"
 #include "include/AbpoaWrapper.hpp"
 #include <thread>
@@ -533,7 +534,7 @@ std::vector<std::pair<uint32_t, uint32_t>> TandemTwister::cut_read_in_TR_region(
 
 
 
-std::tuple<uint32_t, uint32_t, uint16_t> TandemTwister::findMostOccurringCopyNumber(const std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>& cluster) {
+std::tuple<uint32_t, uint32_t, uint32_t> TandemTwister::findMostOccurringCopyNumber(const std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>& cluster) {
     /**
      * Find the most occurring copy number in the cluster
      * @param cluster: The cluster to search for the most occurring copy number
@@ -578,6 +579,22 @@ std::tuple<uint32_t, uint32_t, uint16_t> TandemTwister::findMostOccurringCopyNum
         });
     spdlog::debug("maxElement: copyNumber = {}, frequency = {}", maxElement->first, maxElement->second);
 
+    // if (almost) every read has another composition (long expansions), the most occuring one is only chance.
+    // then the read with the median length represents the allele
+    if (maxElement->second == 1 || maxElement->second < 0.1 * cluster.size()) {
+        auto repeat_length = [&](uint32_t read) {
+            const auto& path = std::get<1>(cluster[read]);
+            return path.empty() ? 0u : static_cast<uint32_t>(path.back().end - path.front().start);
+        };
+        std::vector<uint32_t> order(cluster.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return repeat_length(a) < repeat_length(b); });
+        const uint32_t median_read = order[order.size() / 2];
+        const uint32_t median_cn = static_cast<uint32_t>(std::get<1>(cluster[median_read]).size());
+        const auto same_cn = std::count_if(cluster.begin(), cluster.end(), [&](const auto& read) { return std::get<1>(read).size() == median_cn; });
+        return std::make_tuple(median_cn, static_cast<uint32_t>(same_cn), median_read);
+    }
+
     // get the second most occuring copy number
     auto secondMaxElement = frequencyMap.end();
     uint32_t secondMaxFreq = 0;
@@ -612,7 +629,7 @@ std::tuple<uint32_t, uint32_t, uint16_t> TandemTwister::findMostOccurringCopyNum
     std::string mostOccurringCopyNumber_str =  maxElement->first;
     uint32_t mostOccurringCopyNumber_int = maxElement_cn;
     uint32_t frequency = maxElement->second;
-    uint16_t index = 0;
+    uint32_t index = 0;
 
     // if the second most occuring copy number has the same frequency as the most occuring copy number then return the index of the highest copy number
     if (secondMaxElement != frequencyMap.end() && secondMaxElement->second == maxElement->second && frequencyMap.size() > 1) {
@@ -640,7 +657,7 @@ std::tuple<uint32_t, uint32_t, uint16_t> TandemTwister::findMostOccurringCopyNum
 
 
 
-std::tuple<uint32_t, uint32_t, uint16_t> TandemTwister::findMedianCopyNumber(const std::vector<std::pair<std::string, std::vector<Interval>>>& cluster) {
+std::tuple<uint32_t, uint32_t, uint32_t> TandemTwister::findMedianCopyNumber(const std::vector<std::pair<std::string, std::vector<Interval>>>& cluster) {
     /**
      * Find the median copy number in the cluster
      * @param cluster: The cluster to search for the median copy number
@@ -661,7 +678,7 @@ std::tuple<uint32_t, uint32_t, uint16_t> TandemTwister::findMedianCopyNumber(con
     uint32_t medianCopyNumber = copyNumbers[copyNumbers.size() / 2];
     uint32_t frequency = std::count(copyNumbers.begin(), copyNumbers.end(), medianCopyNumber);
 
-    uint16_t index = 0;
+    uint32_t index = 0;
     for (size_t i = 0; i < cluster.size(); ++i) {
         if (cluster[i].second.size() == medianCopyNumber) {
             index = i;
@@ -694,33 +711,27 @@ void TandemTwister::cluster_by_features(const std::string& chr,
      * @param extra_features: The extra columns for the clustering (the phase of the local phasing), can be empty
      */
 
-    if (!((this->sample_sex == 1) && (isChrXorY(chr)))) {
-        cluster_reads(region_features, reads_intervals, clusters, noise_cluster, motif_size, extra_features);
-    } else {
+    cluster_reads(region_features, reads_intervals, clusters, noise_cluster, motif_size, extra_features);
+
+    // chrX and chrY of a male have only one germline allele: the cluster with the most reads. the second cluster is emptied here and
+    // becomes a copy of the first one later. in the somatic mode the other clusters are the mosaic alleles, so they are kept
+    if (this->sample_sex == 1 && isChrXorY(chr) && !this->somatic) {
         haplody = true;
-        cluster_reads(region_features, reads_intervals, clusters, noise_cluster, motif_size, extra_features);
+        if (clusters.size() >= 2 && !clusters[0].empty() && clusters[0].size() == clusters[1].size()) {
+            // the same number of reads: take the allele with more copies
+            auto total_copies = [](const auto& cluster) {
+                size_t copies = 0;
+                for (const auto& read : cluster) {
+                    copies += std::get<1>(read).size();
+                }
+                return copies;
+            };
+            if (total_copies(clusters[1]) > total_copies(clusters[0])) {
+                std::swap(clusters[0], clusters[1]);
+            }
+        }
+        clusters.resize(1);
         clusters.resize(2);
-        // replace the second cluster with the first cluster if the copy number of the second cluster is more than the first cluster (this )
-        uint cn_1_avg = 0;
-        uint cn_2_avg = 0;
-        for (const auto& read : clusters[0]) {
-            cn_1_avg += std::get<1>(read).size();
-        }
-        cn_1_avg /= clusters[0].size();
-
-        for (const auto& read : clusters[1]) {
-            cn_2_avg += std::get<1>(read).size();;
-        }
-        cn_2_avg /= clusters[1].size();
-
-        if (cn_1_avg > cn_2_avg) {
-            clusters[1] = clusters[0];
-        }
-        else {
-            clusters[0] = clusters[1];
-        }
-
-        clusters[1] = clusters[0];
     }
 }
 
@@ -859,6 +870,31 @@ std::string get_read_features_str(const arma::rowvec& read_features) {
 }
 
 
+// a seed that only depends on the region name (FNV-1a), so the random selection of the reads is the same in every run,
+// on every computer and with any number of threads
+static uint64_t region_seed(const std::string& region) {
+    uint64_t hash = 14695981039346656037ULL;
+    for (const char c : region) {
+        hash ^= static_cast<unsigned char>(c);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+// at most max_seqs randomly selected sequences (a consensus doesn't get better with thousands of reads, only slower)
+static std::vector<std::string> random_subset(std::vector<std::string> sequences, size_t max_seqs, const std::string& region) {
+    if (sequences.size() <= max_seqs) {
+        return sequences;
+    }
+    std::mt19937_64 rng(region_seed(region));
+    for (size_t i = 0; i < max_seqs; ++i) {
+        std::swap(sequences[i], sequences[i + rng() % (sequences.size() - i)]);
+    }
+    sequences.resize(max_seqs);
+    return sequences;
+}
+
+
 regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,const size_t start_pos, const size_t end_pos, const std::string& region, 
                                     std::vector<std::string>& motifs, uint16_t motif_size, ::string &chr,
                                     std::vector<std::pair<uint32_t, uint32_t>> &tandem_runs,
@@ -884,18 +920,15 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
     std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> clusters;
     std::vector<std::pair<std::string, std::vector<Interval>>>  noise_cluster;
     std::vector<std::string> alt_seqs;
-    // true when alt_seqs already have the abPOA consensus, then the alt_seqs are not taken from the consensus read anymore
-    bool abpoa_alt_seqs_set = false;
-    std::vector<uint16_t> indices_consensus_read = {};
+    std::vector<uint32_t> indices_consensus_read = {};
     std::vector<uint32_t> copy_numbers = {};
     std::vector<uint32_t> cn_occurences_in_cluster = {};
-    uint16_t num_reads_covering_TR = 0;
+    uint32_t num_reads_covering_TR = 0;
 
 
     regionResult region_results{clusters, noise_cluster, alt_seqs, indices_consensus_read, copy_numbers, cn_occurences_in_cluster, num_reads_covering_TR};
     bam1_t* reads = bam_init1();
     uint8_t* seq_data;
-    char* qseq;
     std::string read_name="";
     uint32_t* cigar_data;
     size_t read_reference_start;
@@ -926,6 +959,9 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
     uint16_t region_features_idx = 0;
     uint8_t* hp_tag = 0;
     uint32_t hp_value = 0;
+
+    // the features of each read, copied to region_features after the loop (inserting rows one by one is slow for deep regions)
+    std::vector<arma::rowvec> read_feature_rows;
 
     // reserve the memory for the processed reads
     processed_reads.reserve(200);
@@ -964,15 +1000,62 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         }
     }
     
-    // iterate over the reads
-    while (sam_itr_next(fp, iter, reads) >= 0) {
+    // the cheap check if a read can be used at all (flags, mapping quality and if it spans the region or is soft-clipped at the repeat)
+    auto is_usable_read = [&](const bam1_t* read) {
+        return !(read->core.flag & (BAM_FSECONDARY | BAM_FSUPPLEMENTARY | BAM_FDUP | BAM_FQCFAIL))
+               && static_cast<int>(read->core.qual) >= this->quality_score
+               && tandemtwister::classify_read(read, start_pos, end_pos) != tandemtwister::ReadUse::no;
+    };
 
-        if (reads->core.flag & BAM_FSECONDARY || reads->core.flag & BAM_FSUPPLEMENTARY || reads->core.flag & BAM_FDUP || reads->core.flag & BAM_FQCFAIL || reads->core.pos >  static_cast<hts_pos_t>(start_pos) || bam_endpos(reads) <  static_cast<hts_pos_t>(end_pos) || (static_cast<int>(reads->core.qual) < this->quality_score)) {
-            continue;
-        }
+    // the flanks next to the repeat, searched in the reads that are soft-clipped at the repeat (long expansions)
+    std::string left_flank = "";
+    std::string right_flank = "";
+    bool flanks_loaded = false;
+    uint32_t n_clipped_spanning = 0;
+    uint32_t n_not_spanning = 0;
+    auto load_flanks = [&]() {
+        flanks_loaded = true;
+        auto fetch = [&](int64_t first, int64_t last) { // 0-based, inclusive
+            std::string sequence = "";
+            hts_pos_t sequence_length = 0;
+            char* fetched = fai != nullptr ? faidx_fetch_seq64(fai, chr.c_str(), std::max<int64_t>(first, 0), last, &sequence_length) : nullptr;
+            if (fetched != nullptr) {
+                if (sequence_length > 0) {
+                    sequence.assign(fetched, sequence_length);
+                }
+                free(fetched);
+            }
+            std::transform(sequence.begin(), sequence.end(), sequence.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            return sequence;
+        };
+        const int64_t cut_start = tandem_runs.front().first;
+        const int64_t cut_end = tandem_runs.back().second;
+        left_flank = fetch(cut_start - tandemtwister::anchor_length, cut_start - 1);
+        right_flank = fetch(cut_end, cut_end + tandemtwister::anchor_length - 1);
+    };
 
-        if (num_reads_covering_TR > 200){
-            break;
+    // the expensive part (cutting, motif path, features), it only runs for the reads that are really used
+    auto analyse_read = [&](bam1_t* reads) {
+        // a read that is soft-clipped at the repeat: the cut positions come from the flank in the clipped part. before, the clipped part was
+        // ignored, so an expansion was either not seen or got the length of the reference
+        tandemtwister::ReadUse read_use = tandemtwister::classify_read(reads, start_pos, end_pos);
+        std::pair<uint32_t, uint32_t> clipped_cut = {0, 0};
+        if (read_use != tandemtwister::ReadUse::spanning) {
+            if (!flanks_loaded) {
+                load_flanks();
+            }
+            if (tandemtwister::cut_clipped_read(reads, read_use == tandemtwister::ReadUse::clipped_right, left_flank, right_flank,
+                                                tandem_runs.front().first, tandem_runs.back().second, clipped_cut)) {
+                ++n_clipped_spanning;
+            }
+            else if (tandemtwister::is_aligned_over_region(reads, start_pos, end_pos)) {
+                // the clipped part is something else (e.g. a breakpoint or an adapter), the alignment is used like for every other read
+                read_use = tandemtwister::ReadUse::spanning;
+            }
+            else {
+                ++n_not_spanning;
+                return;
+            }
         }
 
         ++num_reads_covering_TR;
@@ -1008,11 +1091,14 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         read_reference_start = reads->core.pos;
 
         // cut the read in the tandem repeat region
-        std::vector<std::pair<uint32_t, uint32_t>>  tandemRepeatsCutPositions = cut_read_in_TR_region(read_reference_start , cigar_data,reads->core.n_cigar, tandem_runs);
+        std::vector<std::pair<uint32_t, uint32_t>> tandemRepeatsCutPositions = {clipped_cut};
+        if (read_use == tandemtwister::ReadUse::spanning) {
+            tandemRepeatsCutPositions = cut_read_in_TR_region(read_reference_start, cigar_data, reads->core.n_cigar, tandem_runs);
+        }
         
         // if the read is not in the tandem repeat region then continue (this could happen if the read is not covering the whole tandem repeat region)
         if (tandemRepeatsCutPositions.empty()) {
-            continue;
+            return;
         }
 
         // the mismatches of the read in the flanks, for the local phasing (-lp)
@@ -1020,20 +1106,25 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
             collectFlankMismatches(reads, phasing_window_ref, phasing_window_start, static_cast<uint32_t>(start_pos), static_cast<uint32_t>(end_pos), read_snv_observations[read_name]);
         }
 
-        // get the sequence of the read
-        qseq  = new char[tandemRepeatsCutPositions.back().second +5];
-        
-        for (uint32_t i = 0; i < tandemRepeatsCutPositions.back().second+4; ++i) {
-            qseq[i] = seq_nt16_str[bam_seqi(seq_data, i)]; // convert the sequence to string
-        }
-        qseq[tandemRepeatsCutPositions.back().second+4] = '\0'; // null terminate the string
+        // the bases of the read between two cut positions (1-based), only these bases are decoded and never more than the read has
+        const uint32_t read_length = static_cast<uint32_t>(reads->core.l_qseq);
+        auto cut_sequence = [&](uint32_t cut_start, uint32_t cut_end) {
+            const uint32_t first = cut_start > 0 ? cut_start - 1 : 0;
+            const uint32_t last = std::min(first + (cut_end - cut_start + 1), read_length);
+            std::string sequence;
+            sequence.reserve(last > first ? last - first : 0);
+            for (uint32_t i = first; i < last; ++i) {
+                sequence.push_back(seq_nt16_str[bam_seqi(seq_data, i)]);
+            }
+            return sequence;
+        };
 
         region_features_idx = 0;
         start = tandemRepeatsCutPositions[0].first;
         end = tandemRepeatsCutPositions.back().second;
         length = end - start +1;
+        std::string cut_read = cut_sequence(start, end);
         start = start > 0 ? start : 1;
-        std::string cut_read(qseq + start-1,length);
 
         // add the cut read to the cut reads in FASTA format (this is used for debugging) -kcr option in commanline
         if (this->keep_cut_sequence){
@@ -1053,9 +1144,7 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         // with abPOA the read features are computed after the loop (they need the consensus of all reads)
         if (use_abpoa_path) {
             abpoa_pending.emplace_back(read_name, cut_read, hp_value, tandemRepeatsCutPositions);
-            delete[] qseq;
-            tandemRepeatsCutPositions.clear();
-            continue;
+            return;
         }
         
 
@@ -1067,7 +1156,7 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
             start = pos.first;
             end = pos.second;
             length = end - start + 1;  
-            std::string cut_read_run(qseq + start -1, length);
+            std::string cut_read_run = cut_sequence(start, end);
             path.clear();
 
             // check if the read is already processed
@@ -1130,7 +1219,7 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         if (path_total.empty()) {
             // remove the read from the reads_sequences
             reads_sequences.erase(read_name);
-            continue;
+            return;
         }
         // store the read intervals
         reads_intervals.emplace_back(std::make_tuple(read_name, path_total,hp_value));
@@ -1144,20 +1233,78 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         }
 
         // insert the read features to the reads features matrix
-        region_features.insert_rows(region_features.n_rows, read_features);
+        read_feature_rows.push_back(read_features);
 
 
         cut_read_length = 0.0f;
         path_purity = 0.0f;
         path_total_score = 0.0f;
         CN_total = 0.0f;
-        delete[] qseq;
         motif_occurences.clear();
         tandemRepeatsCutPositions.clear();
         path_total.clear();
+    };
 
+    // -maxR limits the number of reads (0 = all reads, the default of the somatic mode). if a region has more reads, a random
+    // sample is taken (reservoir sampling: every read has the same chance). before only the first 201 reads were used, these are
+    // the reads that start furthest to the left, so long reads (and the alleles that are on them) were preferred.
+    // here the reads are only checked and kept, only the selected ones are analysed
+    int next_read = -1;
+    if (this->max_reads == 0) {
+        while ((next_read = sam_itr_next(fp, iter, reads)) >= 0) {
+            if (is_usable_read(reads)) {
+                analyse_read(reads);
+            }
+        }
+    }
+    else {
+        typedef std::unique_ptr<bam1_t, decltype(&bam_destroy1)> BamRead;
+        std::vector<std::pair<uint64_t, BamRead>> selected; // the number of the read in the region and the read
+        std::mt19937_64 rng(region_seed(region));
+        uint64_t n_usable = 0;
+        while ((next_read = sam_itr_next(fp, iter, reads)) >= 0) {
+            if (!is_usable_read(reads)) {
+                continue;
+            }
+            const uint64_t read_number = n_usable++;
+            if (selected.size() < this->max_reads) {
+                selected.emplace_back(read_number, BamRead(bam_dup1(reads), &bam_destroy1));
+                continue;
+            }
+            const uint64_t slot = rng() % n_usable;
+            if (slot < selected.size()) {
+                // swapping the pointers replaces the read without copying it
+                bam1_t* replaced = selected[slot].second.release();
+                selected[slot].second.reset(reads);
+                selected[slot].first = read_number;
+                reads = replaced;
+            }
+        }
+        // back to the order of the bam file
+        std::sort(selected.begin(), selected.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        if (n_usable > selected.size()) {
+            spdlog::info("Region {}: {} of {} reads were randomly selected (-maxR)", region, selected.size(), n_usable);
+        }
+        for (auto& read : selected) {
+            analyse_read(read.second.get());
+            read.second.reset(); // free the read as early as possible
+        }
+    }
+    // -1 is the normal end of the region, everything below is an error (e.g. a truncated bam file)
+    if (iter != nullptr && next_read < -1) {
+        bam_destroy1(reads);
+        throw std::runtime_error("could not read the alignments of region " + region + " (is the bam file truncated or the index old?)");
     }
 
+    if (n_clipped_spanning > 0) {
+        spdlog::info("Region {}: the length of {} soft-clipped reads was found with the flank", region, n_clipped_spanning);
+    }
+    if (n_not_spanning > 0) {
+        spdlog::warn("Region {}: {} reads end inside the repeat and were not used, there may be an allele that is longer than the reads", region, n_not_spanning);
+    }
+
+    // the number of reads for one abPOA consensus, all reads are still used for the clustering and are counted in DP
+    const size_t max_consensus_reads = 200;
     if (use_abpoa_path && !abpoa_pending.empty()) {
         // step 1: build up to abpoa_max_cons consensus sequences from all cut reads of the region
         spdlog::debug("abPOA: assembling region {} from {} cut reads (max_cons={})", region, abpoa_pending.size(), this->abpoa_max_cons);
@@ -1173,17 +1320,12 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         const bool clusters_from_hp_tags = (this->bamIsTagged && (first_cluter || second_cluster));
         std::vector<std::string> consensus_seqs;
         if (!clusters_from_hp_tags) {
-            consensus_seqs = tandemtwister::abpoa_consensus(cut_seqs, this->abpoa_max_cons);
+            consensus_seqs = tandemtwister::abpoa_consensus(random_subset(cut_seqs, max_consensus_reads, region), this->abpoa_max_cons);
         }
         else {
             spdlog::debug("abPOA: region {} is clustered by HP tags, skipping the consensus of all reads", region);
         }
         if (!consensus_seqs.empty()) {
-            alt_seqs.resize(2, "");
-            for (size_t i = 0; i < consensus_seqs.size() && i < 2; ++i) {
-                alt_seqs[i] = consensus_seqs[i];
-            }
-            abpoa_alt_seqs_set = true;
             spdlog::debug("abPOA: got {} consensus sequence(s)", consensus_seqs.size());
         }
         else {
@@ -1305,7 +1447,7 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
                 for (const auto& motif : motifs) {
                     read_features.insert_cols(read_features.n_cols, arma::rowvec({static_cast<double>(motif_occurences[motif])}));
                 }
-                region_features.insert_rows(region_features.n_rows, read_features);
+                read_feature_rows.push_back(read_features);
             }
             else {
                 n_realign++;
@@ -1328,10 +1470,15 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
                 for (const auto& motif : motifs) {
                     read_features.insert_cols(read_features.n_cols, arma::rowvec({static_cast<double>(realign_features.motif_occurences[motif])}));
                 }
-                region_features.insert_rows(region_features.n_rows, read_features);
+                read_feature_rows.push_back(read_features);
             }
         }
         spdlog::debug("abPOA: region {} realigned reads: {} fallback reads: {}", region, n_realign, n_fallback);
+    }
+
+    region_features.set_size(read_feature_rows.size(), 4 + motifs.size());
+    for (size_t i = 0; i < read_feature_rows.size(); ++i) {
+        region_features.row(i) = read_feature_rows[i];
     }
 
     spdlog::info("Number of reads in region {}: {}", region, reads_intervals.size());
@@ -1378,6 +1525,8 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
     // if the bam is tagged then cluster the reads based on the hp tag (reads that are not tagged go to the closest hp cluster)
     if (this->bamIsTagged){
         clusters.resize(2);
+        // rows of the reads of each haplotype, only used to search for subclones in the somatic mode
+        std::array<std::vector<size_t>, 2> haplotype_rows;
         if (first_cluter && second_cluster){
 
             // median read length of the tagged reads of hp 1 and hp 2, used to put the not tagged reads to the closest cluster
@@ -1404,9 +1553,11 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
                 if (std::get<2>(read) == 1){
                     // skip the first 4 features (cut_read_length, CN_total, path_purity, path_total_score)
                     clusters[0].push_back(std::make_tuple(std::get<0>(read),std::get<1>(read),read_features_str));
+                    haplotype_rows[0].push_back(read_index);
                 }
                 else if (std::get<2>(read) == 2){
                     clusters[1].push_back(std::make_tuple(std::get<0>(read),std::get<1>(read),read_features_str));
+                    haplotype_rows[1].push_back(read_index);
                 }
                 else if (!hp_lengths[0].empty() && !hp_lengths[1].empty()) {
                     // not tagged read: before it went to the noise cluster, now it goes to the hp cluster with the closest median length
@@ -1415,6 +1566,7 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
                     double distance_hp2 = std::abs(read_features(0) - hp_median[1]);
                     bool closer_to_hp1 = (distance_hp1 < distance_hp2) || (distance_hp1 == distance_hp2 && hp_lengths[0].size() >= hp_lengths[1].size());
                     clusters[closer_to_hp1 ? 0 : 1].push_back(std::make_tuple(std::get<0>(read),std::get<1>(read),read_features_str));
+                    haplotype_rows[closer_to_hp1 ? 0 : 1].push_back(read_index);
                 }
                 else {
                     noise_cluster.push_back(std::make_pair(std::get<0>(read),std::get<1>(read)));
@@ -1435,17 +1587,63 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
                 std::string read_features_str = get_read_features_str(read_features);
                 // only one hp value in the region, so all reads (also the not tagged reads) belong to one allele
                 clusters[0].push_back(std::make_tuple(std::get<0>(read), std::get<1>(read), read_features_str));
+                haplotype_rows[0].push_back(read_index);
             }
         }
         else {
             spdlog::debug("Clustering by features as no haplotypes tags were found in the region.");
+            clusters.clear();
             cluster_by_features(chr, reads_intervals, clusters, noise_cluster, region_features, motif_size, haplody, extra_features);
+        }
+
+        // somatic mode: one haplotype can have more than one allele (subclones), so the reads of each haplotype are clustered
+        // again. the biggest cluster of HP 1 and of HP 2 stay the first two alleles, the other clusters follow by their size
+        if (this->somatic && (first_cluter || second_cluster)) {
+            std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> subclones;
+            for (size_t h = 0; h < 2; ++h) {
+                if (haplotype_rows[h].empty()) {
+                    continue;
+                }
+                std::vector<std::tuple<std::string, std::vector<Interval>, uint8_t>> haplotype_reads;
+                arma::uvec rows(haplotype_rows[h].size());
+                for (size_t i = 0; i < haplotype_rows[h].size(); ++i) {
+                    rows(i) = haplotype_rows[h][i];
+                    haplotype_reads.push_back(reads_intervals[haplotype_rows[h][i]]);
+                }
+                arma::mat haplotype_features = region_features.rows(rows);
+                std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> haplotype_clusters;
+                cluster_reads(haplotype_features, haplotype_reads, haplotype_clusters, noise_cluster, motif_size);
+                if (haplotype_clusters.empty() || haplotype_clusters[0].empty()) {
+                    continue;
+                }
+                clusters[h] = haplotype_clusters[0];
+                for (size_t i = 1; i < haplotype_clusters.size(); ++i) {
+                    if (!haplotype_clusters[i].empty()) {
+                        subclones.push_back(haplotype_clusters[i]);
+                    }
+                }
+            }
+            std::stable_sort(subclones.begin(), subclones.end(), [](const auto& a, const auto& b) { return a.size() > b.size(); });
+            for (auto& subclone : subclones) {
+                // without a second haplotype the first subclone is the second allele
+                if (clusters[1].empty()) {
+                    clusters[1] = std::move(subclone);
+                }
+                else {
+                    clusters.push_back(std::move(subclone));
+                }
+            }
         }
     }
 
     else{
         spdlog::debug("Clustering by features (input bam is not tagged).");
         cluster_by_features(chr, reads_intervals, clusters, noise_cluster, region_features, motif_size, haplody, extra_features);
+    }
+
+    // the code below always needs two clusters (the second one can be empty)
+    if (clusters.size() < 2) {
+        clusters.resize(2);
     }
 
     // motif path of each allele when the allele comes from the abPOA consensus (empty otherwise)
@@ -1458,34 +1656,48 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         if (cluster.size() > 0) {
             uint32_t cn = 0;
             uint32_t occurences = 0;
-            uint16_t index_cn = 0;
-            // with abPOA the CN is the number of motifs in the consensus and not the most occuring CN of the reads
-            if (abpoa_alt_seqs_set && i < alt_seqs.size() && !alt_seqs[i].empty()) {
-                std::string assembly_seq = alt_seqs[i];
+            uint32_t index_cn = 0;
+            std::string allele_seq = "";
+            std::vector<Interval> assembly_path;
+            // with abPOA each cluster is assembled from its own reads, so the allele sequence and the CN belong to this cluster.
+            // (the consensus sequences from above are built from all reads: they are at most two and their order doesn't have to match the clusters)
+            if (use_abpoa_path) {
+                std::vector<std::string> cluster_cut_seqs;
+                for (const auto& read : cluster) {
+                    auto it = read_name_to_cut_seq.find(std::get<0>(read));
+                    if (it != read_name_to_cut_seq.end()) {
+                        cluster_cut_seqs.push_back(it->second);
+                    }
+                }
+                if (!cluster_cut_seqs.empty()) {
+                    std::vector<std::string> cluster_consensus = tandemtwister::abpoa_consensus(random_subset(std::move(cluster_cut_seqs), max_consensus_reads, region), 1);
+                    if (!cluster_consensus.empty()) {
+                        allele_seq = cluster_consensus[0];
+                    }
+                }
+            }
+            if (!allele_seq.empty()) {
+                // the CN is the number of motifs in the consensus and not the most occuring CN of the reads
+                std::string assembly_seq = allele_seq;
                 std::vector<std::string> motifs_copy = motifs;
-                std::vector<Interval> assembly_path = findBestPath(assembly_seq, motifs_copy, this->match_score, this->mismatch_score, this->gap_score, lcp);
+                assembly_path = findBestPath(assembly_seq, motifs_copy, this->match_score, this->mismatch_score, this->gap_score, lcp);
                 cn = static_cast<uint32_t>(assembly_path.size());
-                index_cn = 0;
                 occurences = static_cast<uint32_t>(cluster.size());
-                assembly_paths_per_allele.push_back(std::move(assembly_path));
-                spdlog::debug("abPOA: region {} cluster {} CN from the consensus: {}", region, i, cn);
+                spdlog::debug("abPOA: region {} cluster {} {} reads -> consensus length {} -> CN {}", region, i, cluster.size(), allele_seq.size(), cn);
             }
             else {
                 std::tie(cn, occurences, index_cn) = findMostOccurringCopyNumber(cluster);
-                assembly_paths_per_allele.push_back({});
+                allele_seq = reads_sequences[std::get<0>(cluster[index_cn])];
             }
+            assembly_paths_per_allele.push_back(std::move(assembly_path));
             copy_numbers.push_back(cn);
-            if (!abpoa_alt_seqs_set) {
-                alt_seqs.push_back(reads_sequences[std::get<0>(cluster[index_cn])]);
-            }
+            alt_seqs.push_back(allele_seq);
             indices_consensus_read.push_back(index_cn);
             cn_occurences_in_cluster.push_back(occurences);
         }
         else {
             copy_numbers.push_back(0);
-            if (!abpoa_alt_seqs_set) {
-                alt_seqs.push_back("");
-            }
+            alt_seqs.push_back("");
             cn_occurences_in_cluster.push_back(0);
             indices_consensus_read.push_back(0);
             assembly_paths_per_allele.push_back({});
@@ -1511,17 +1723,22 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
                                         && std::abs(static_cast<int>(copy_numbers[0]) - static_cast<int>(copy_numbers[1])) < cnDifferenceThreshold 
                                         && clusters[1].size() < std::round(homopolymerThreshold * (region_features.n_rows - noise_cluster.size())));
  
+        // a second cluster without any read is not an allele: the region is homozygous (or haploid). before this was only done with
+        // at least 7 reads, with less reads the empty cluster was written as an allele with 0 copies (e.g. 0/1 with CN 20,0)
+        bool isSecondClusterEmpty = clusters[1].empty() && !clusters[0].empty();
+
         bool isHomozygousCorrection = ((copy_numbers[1] == 0 
                                       && clusters[0].size() > std::round(homozygousThreshold * (region_features.n_rows - noise_cluster.size()))) 
                                       && region_features.n_rows >= minReadsForCorrection);
         
 
-        if (isHomopolymerCorrection || isHomozygousCorrection){ 
+        if (isHomopolymerCorrection || isHomozygousCorrection || isSecondClusterEmpty){ 
             cluster1_is_copy_of_cluster0 = true;
             spdlog::debug("isHomopolymerCorrection: {} isHomozygousCorrection: {}", isHomopolymerCorrection, isHomozygousCorrection);
             copy_numbers[1] = copy_numbers[0];
             alt_seqs[1] = alt_seqs[0];
             clusters[1] = clusters[0];
+            assembly_paths_per_allele[1] = assembly_paths_per_allele[0];
             indices_consensus_read[1] = indices_consensus_read[0];
             cn_occurences_in_cluster[1] = cn_occurences_in_cluster[0];
         }
@@ -1534,57 +1751,8 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
 
     region_results = regionResult{clusters, noise_cluster, alt_seqs, indices_consensus_read, copy_numbers, cn_occurences_in_cluster, num_reads_covering_TR, assembly_paths_per_allele};
 
-    // with abPOA each cluster is assembled again only from its own reads, so the allele sequence and CN belong to this cluster
-    // (the consensus sequences from above are built from all reads and their order doesn't have to match the clusters)
-    if (use_abpoa_path && !read_name_to_cut_seq.empty() && clusters.size() >= 2) {
-        if (alt_seqs.size() < 2) {
-            alt_seqs.resize(2, "");
-        }
-        for (uint16_t i = 0; i < 2u; ++i) {
-            if (i == 1 && cluster1_is_copy_of_cluster0) {
-                // the second cluster is a copy of the first one, so it gets the same assembly (GT stays 0/0 or 1/1)
-                if (region_results.assembly_paths.size() >= 1 && !region_results.assembly_paths[0].empty()) {
-                    region_results.assembly_paths.resize(2);
-                    region_results.assembly_paths[1] = region_results.assembly_paths[0];
-                }
-                alt_seqs[1] = alt_seqs[0];
-                if (copy_numbers.size() > 1) {
-                    copy_numbers[1] = copy_numbers[0];
-                }
-                continue;
-            }
-            std::vector<std::string> cluster_cut_seqs;
-            for (const auto& read : clusters[i]) {
-                auto it = read_name_to_cut_seq.find(std::get<0>(read));
-                if (it != read_name_to_cut_seq.end()) {
-                    cluster_cut_seqs.push_back(it->second);
-                }
-            }
-            if (cluster_cut_seqs.empty()) {
-                spdlog::debug("abPOA: region {} cluster {} has no cut reads, keeping the previous allele", region, i);
-                continue;
-            }
-            std::vector<std::string> cluster_consensus = tandemtwister::abpoa_consensus(cluster_cut_seqs, 1);
-            if (cluster_consensus.empty()) {
-                spdlog::debug("abPOA: region {} cluster {} no consensus from {} reads", region, i, cluster_cut_seqs.size());
-                continue;
-            }
-            alt_seqs[i] = cluster_consensus[0];
-            // CN and motif path of the new consensus (process_chunk_reads uses this path for the VCF)
-            std::string assembly_seq = alt_seqs[i];
-            std::vector<std::string> motifs_copy = motifs;
-            std::vector<Interval> assembly_path = findBestPath(assembly_seq, motifs_copy, this->match_score, this->mismatch_score, this->gap_score, lcp);
-            if (i < copy_numbers.size()) {
-                copy_numbers[i] = static_cast<uint32_t>(assembly_path.size());
-            }
-            if (region_results.assembly_paths.size() < 2) {
-                region_results.assembly_paths.resize(2);
-            }
-            region_results.assembly_paths[i] = std::move(assembly_path);
-            spdlog::debug("abPOA: region {} cluster {} {} reads -> consensus length {} -> CN {}", region, i, cluster_cut_seqs.size(), alt_seqs[i].size(), copy_numbers[i]);
-        }
-        region_results = regionResult{clusters, noise_cluster, alt_seqs, indices_consensus_read, copy_numbers, cn_occurences_in_cluster, num_reads_covering_TR, region_results.assembly_paths};
-    }
+    region_results.second_allele_is_copy = cluster1_is_copy_of_cluster0;
+    region_results.n_not_spanning = n_not_spanning;
 
     // methylation of each cluster, the clusters are final here (also if cluster 1 is a copy of cluster 0)
     if (this->methylation) {
@@ -1692,7 +1860,10 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(size_t start_
         }
 
         tandem_runs.clear();
-        iter = sam_itr_querys(idx,h, updated_region.c_str());
+        // a bit wider than the region: the alignment of a clipped read can end just before or start just behind the repeat
+        const int64_t query_start = std::max<int64_t>(static_cast<int64_t>(start_pos) - tandemtwister::anchor_max_distance - 1, 1);
+        const std::string query_region = chr + ":" + std::to_string(query_start) + "-" + std::to_string(end_pos + tandemtwister::anchor_max_distance + 1);
+        iter = sam_itr_querys(idx, h, query_region.c_str());
         if (iter == NULL) {
                 spdlog::error("Failed to fetch iterator for region {}", std::get<0>(this->TR_regions[j]));
         }
@@ -1712,7 +1883,7 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(size_t start_
         // initialize the motif coordinates for the alleles
         std::vector<std::vector<std::string>> motif_cords_alleles = {};
         // initialize the cluster sizes
-        std::vector<std::uint16_t> cluster_sizes = {};
+        std::vector<std::uint32_t> cluster_sizes = {};
         // clear the sequence
         seq.clear();
         // process the long reads
@@ -1782,6 +1953,8 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(size_t start_
             // return the recordInfo
             recordInfo = vcfRecordInfoReads(region, motifs,motif_ids_alleles,  motif_ids_reference, motif_cords_alleles, ref_cord, region_results.copy_numbers, region_results.alt_seqs,  reference_seq, TR_type, chr, static_cast<uint32_t>(start_pos), CN_reference_all_runs, region_results.num_reads_covering_TR,cluster_sizes);
             recordInfo.alleles_methylation = region_results.methylation;
+            recordInfo.second_allele_is_copy = region_results.second_allele_is_copy;
+            recordInfo.n_not_spanning = region_results.n_not_spanning;
         }
 
         hts_itr_destroy(iter);
@@ -1814,6 +1987,7 @@ void TandemTwister::processRegionsForLongReadsInput() {
 
     uint32_t num_threads = std::min(this->num_threads, static_cast<uint32_t>(this->TR_regions.size()));
     uint32_t num_of_regions = this->TR_regions.size() / num_threads;
+    std::atomic<bool> thread_failed{false};
     // Lambda function for thread worker
     auto thread_worker = [&](size_t thread_id) {
         uint32_t start = thread_id * num_of_regions;
@@ -1842,18 +2016,9 @@ void TandemTwister::processRegionsForLongReadsInput() {
             
             // Measure and update peak memory usage (thread-safe)
             {
-                unsigned long vsize;
-                long rss_val;
-                {
-                    std::string ignore;
-                    std::ifstream ifs("/proc/self/stat", std::ios_base::in);
-                    ifs >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore
-                            >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore >> ignore
-                            >> ignore >> ignore >> vsize >> rss_val;
-                }
-                long page_size_kb = sysconf(_SC_PAGE_SIZE) / 1024;
-                double vm = vsize / 1024.0;
-                double rss = rss_val * page_size_kb;
+                double vm = 0.0;
+                double rss = 0.0;
+                process_mem_usage(vm, rss);
                 
                 // Update peak memory usage thread-safely
                 {
@@ -1869,8 +2034,9 @@ void TandemTwister::processRegionsForLongReadsInput() {
             hts_idx_destroy(idx);
             fai_destroy(fai);
         }
-        catch (const std::runtime_error& e) {
+        catch (const std::exception& e) {
             spdlog::error("Error in thread {}: {}", thread_id, e.what());
+            thread_failed = true;
             // Clean up on error
             if (fp) hts_close(fp);
             if (h) bam_hdr_destroy(h);
@@ -1889,6 +2055,11 @@ void TandemTwister::processRegionsForLongReadsInput() {
     for (auto& t : threads) {
         t.join();
     }
+    // the regions of a failed thread are missing, so no VCF is written (before it was written without them and the exit code was 0)
+    if (thread_failed) {
+        spdlog::error("Not all regions could be processed, no VCF file was written");
+        exit(1);
+    }
     
     // Log peak memory usage if verbose
     if (this->verbose >= 2 && peak_rss > 0) {
@@ -1896,14 +2067,16 @@ void TandemTwister::processRegionsForLongReadsInput() {
                      peak_vm / (1024 * 1024), peak_rss / (1024 * 1024));
     }
 
-    std::string temp_vcf = this->output_path + "temp_" + this->sampleName + "_" + this->reads_type + ".vcf";
+    // the name comes from the output file and the process id, so runs in the same folder can't overwrite each other
+    std::string temp_vcf = this->output_file_vcf + ".temp_" + std::to_string(getpid()) + ".vcf";
     writeRecordsToVcf(all_genotype_records, temp_vcf);
     
     // Open the main vcf file
     htsFile* outfile_vcf = bcf_open(this->output_file_vcf.c_str(), "wz");
     if (outfile_vcf == NULL) {
         spdlog::error("Failed to open file {}", this->output_file_vcf);
-        return;
+        std::remove(temp_vcf.c_str());
+        exit(1);
     }
     
     if (bcf_hdr_write(outfile_vcf, this->vcf_header) != 0) {

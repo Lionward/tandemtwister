@@ -2,7 +2,13 @@
 #define ABPOA_H
 
 #include <stdint.h>
+// changed for TandemTwister: simd_instruction.h needs the Intel intrinsics, which don't exist on ARM (Apple Silicon).
+// this header only uses pointers to SIMDi, so on other platforms an incomplete type is enough (the library is already compiled)
+#if defined(__x86_64__) || defined(__i386__)
 #include "simd_instruction.h"
+#else
+typedef struct abpoa_simd_vector_t SIMDi;
+#endif
 
 #define ABPOA_GLOBAL_MODE 0
 #define ABPOA_LOCAL_MODE  1

@@ -349,6 +349,10 @@ void TandemTwister::processRegionsForAssemblyInput() {
     });
     
 
+    // the names of the intermediate files come from the output file and the process id of the parent process,
+    // so runs in the same folder can't overwrite each other
+    const std::string temp_prefix = this->output_file_vcf + ".temp_" + std::to_string(getpid()) + "_";
+
     for (size_t i = 0; i < iterators.size(); ++i) {
         pid_t pid = fork();
         if (pid == 0) {
@@ -378,16 +382,15 @@ void TandemTwister::processRegionsForAssemblyInput() {
                     
 
                     results_chunk = process_chunk_assembly(chunkElement_vector, chromosome, idx, h, fp, fai, chunk_genotype_records, cut_reads_fasta);
-                    std::string vcf_file_chunk = this->output_path + this->sampleName + "_" + chromosome + ".vcf";
+                    std::string vcf_file_chunk = temp_prefix + chromosome + ".vcf";
 
      
-                    std::string cut_reads_file_chunk = this->output_path + "cut_reads_" + this->sampleName + "_" + chromosome + ".fasta";
+                    std::string cut_reads_file_chunk = temp_prefix + "cut_reads_" + chromosome + ".fasta";
   
                     if (this->keep_cut_sequence){
                         std::ofstream infile_cutReads(cut_reads_file_chunk);
                         if (!infile_cutReads.is_open()) {
-                            spdlog::error("Failed to open file {}", cut_reads_file_chunk);
-                            return;
+                            throw std::runtime_error("Failed to open file " + cut_reads_file_chunk);
                         }
                         infile_cutReads << cut_reads_fasta;
                         infile_cutReads.close();
@@ -405,9 +408,10 @@ void TandemTwister::processRegionsForAssemblyInput() {
 
                 exit(0);           
             
-            } catch (const std::runtime_error& e) {
+            } catch (const std::exception& e) {
+                // the child process has to stop here, the parent process sees the exit code
                 spdlog::error("Error: {}", e.what());
-                return;
+                _exit(1);
             }
         }
         else if (pid < 0) {
@@ -418,9 +422,21 @@ void TandemTwister::processRegionsForAssemblyInput() {
             pids.push_back(pid);
         }
     }
+    bool process_failed = false;
     for (auto pid : pids) {
-        int status;
-        waitpid(pid, &status, 0);
+        int status = 0;
+        if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            process_failed = true;
+        }
+    }
+    if (process_failed) {
+        // remove the intermediate files of the other processes
+        for (const auto& chromosome : this->input_chromosome_names) {
+            std::remove((temp_prefix + chromosome + ".vcf").c_str());
+            std::remove((temp_prefix + "cut_reads_" + chromosome + ".fasta").c_str());
+        }
+        spdlog::error("Not all chromosomes could be processed, no VCF file was written");
+        exit(1);
     }
 
     /*
@@ -462,7 +478,7 @@ void TandemTwister::processRegionsForAssemblyInput() {
     // open the output files of the different processes and merge the results
     for (size_t i = 0; i < this->input_chromosome_names.size(); ++i) {
         std::string chromosome = this->input_chromosome_names[i];
-        std::string cut_reads_file_chunk = this->output_path + "cut_reads_" + this->sampleName + "_" + chromosome + ".fasta";
+        std::string cut_reads_file_chunk = temp_prefix + "cut_reads_" + chromosome + ".fasta";
         std::ifstream infile_cutReads(cut_reads_file_chunk);
         if (this->keep_cut_sequence){
             if (!infile_cutReads.is_open()) {
@@ -473,7 +489,7 @@ void TandemTwister::processRegionsForAssemblyInput() {
  
 
         
-        std::string vcf_file_chunk = this->output_path + this->sampleName + "_" + chromosome + ".vcf";
+        std::string vcf_file_chunk = temp_prefix + chromosome + ".vcf";
 
         htsFile* infile_vcf = hts_open(vcf_file_chunk.c_str(), "r");
        

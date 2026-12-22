@@ -120,8 +120,9 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
         catch (const std::out_of_range& oor) {
             tmp_var = args.at("--output_file");
         }
-        //output_file = tmp_var +  ".tsv";
-        this-> output_file_vcf = tmp_var +".vcf.gz";
+        // needed for the output folder (it is created if it does not exist) and the name of the cut reads file
+        this->output_file = tmp_var;
+        this->output_file_vcf = tmp_var +".vcf.gz";
         
     }
     else {
@@ -186,12 +187,15 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
         std::cerr  << "Error: number of threads should be bigger than 0" << std::endl;
     }
  
-    uint32_t pos = this->output_file.find_last_of("/"); 
+    size_t pos = this->output_file.find_last_of("/"); 
     this->output_path = (pos != std::string::npos) ? this->output_file.substr(0, pos + 1) : "";
 
     // check if the output directory exists and create it if it does not 
     if (!this->output_path.empty() && !std::filesystem::exists(this->output_path)) {
-        if (!std::filesystem::create_directories(this->output_path)) { 
+        // the return value is false for a path with "/" at the end, also if the folder was created
+        std::error_code directory_error;
+        std::filesystem::create_directories(this->output_path, directory_error);
+        if (!std::filesystem::is_directory(this->output_path)) {
             std::cerr << "Error: could not create directory " << this->output_path << std::endl;
             exit(1);
         }
@@ -215,24 +219,22 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
             this->manual_reclustering = true;
             this->somatic = false;
         }
+        // germline: 200 reads are more than enough for two alleles, somatic: every read counts for the rare alleles
+        this->max_reads = getArg<uint32_t>(args, "-maxR", "--maxReadsInRegion", this->somatic ? 0 : 200);
         this->start_eps_str = getArg<float>(args, "-seps", "--start_eps_str", 0.2);
         if (this->start_eps_str < 0 ) {
             through_error(args,"Error: start_eps should be bigger than 0");
         }
         this->start_eps_vntr = getArg<float>(args, "-sepv", "--start_eps_vntr", 0.2);
-        if (this->start_eps_str < 0) {
+        if (this->start_eps_vntr < 0) {
             through_error(args,"Error: start_eps should be bigger than 0");
         }
 
         this->minPts_vntr = getArg<uint16_t>(args, "-minPV", "--minPts_vntr", 2);
         
-        if (noise_limit_str < 0 || noise_limit_str > 1) {
-        through_error(args,"Error: noise_limit_str should be between 0 and 1");
-        }
-
         this->noise_limit_vntr = getArg<float>(args, "-nlv", "--noise_limit_vntr", 0.3);
-        if (noise_limit_str < 0 || noise_limit_str > 1) {
-            through_error(args,"Error: noise_limit_str should be between 0 and 1");
+        if (this->noise_limit_vntr < 0 || this->noise_limit_vntr > 1) {
+            through_error(args,"Error: noise_limit_vntr should be between 0 and 1");
         }
         this->cluster_iter = getArg<uint16_t>(args, "-ci", "--cluster_iter", 40);
         this->cluster_iter = this->cluster_iter == 0 ? 1 : this->cluster_iter;
@@ -274,6 +276,9 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
             this-> tanCon = getArg<uint16_t>(args, "-tanCon", "--tandem_run_threshold", 1);
             this->noise_limit_str = getArg<float>(args, "-nls", "--noise_limit_str", 0.4);
         }
+        if (this->noise_limit_str < 0 || this->noise_limit_str > 1) {
+            through_error(args,"Error: noise_limit_str should be between 0 and 1");
+        }
         if (this->min_match_ratio_l < 0 || this->min_match_ratio_l > 1) {
             through_error(args,"Error: min_match_ratio should be between 0 and 1");
         }
@@ -294,7 +299,7 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
 
     
     if (this->keep_cut_sequence == true){
-        std::string outputFileCutReads = output_path + "cut_reads_" + this->sampleName  + output_file.substr(output_file.find_last_of("/") + 1,output_file.find_last_of(".")) + ".fasta";
+        std::string outputFileCutReads = output_path + "cut_reads_" + this->sampleName  + "_" + output_file.substr(output_path.size()) + ".fasta";
         std::ofstream outfile_cutReads(outputFileCutReads);
         this->outfile_cutReads = std::move(outfile_cutReads);
     

@@ -121,14 +121,18 @@ Please ensure that you have these tools installed and available in your PATH bef
 ```bash
 mamba install -c conda-forge libdeflate=1.21
 mamba install bioconda::htslib=1.22.1
-mamba install mlpack=4.5.0
+mamba install -c conda-forge armadillo
 mamba install make=4.4.1
-mamba install gxx=14.3.0
-mamba install cereal=1.3.2
+mamba install gxx=14.3.0   # only on Linux
 mamba install spdlog=1.15.3
 mamba install bioconda::abpoa=1.5.7
 mamba install -c conda-forge zlib
 ```
+
+> **macOS (Apple Silicon and Intel):** the same commands work, only without `gxx`: the build uses Apple's own compiler (`xcode-select --install`). All dependencies in one command:
+> ```bash
+> mamba create -n tandemtwister -c conda-forge -c bioconda htslib=1.22.1 armadillo spdlog=1.15.3 abpoa=1.5.7 zlib make
+> ```
 
 > **Note:** the abPOA headers are already in `src/include/abpoa/` (the bioconda package of abpoa only contains the library `libabpoa.a`).
 
@@ -206,7 +210,8 @@ Run `tandemtwister` from an activated environment using the command-first interf
 <ul>
   <li><code>-pad, --padding</code>: Padding around the STR region to extract reads (Default: 0)</li>
   <li><code>-kcr, --keepCutReads</code>: Keep cut reads (Default: false)</li>
-  <li><code>-minR, --minReadsInRegion</code>: Minimum number of reads that should span the region (Default: 2)</li>
+  <li><code>-minR, --minReadsInRegion</code>: Minimum number of reads that should span the region (Default: 4)</li>
+  <li><code>-maxR, --maxReadsInRegion</code>: Maximum number of reads used per region. If a region has more reads, a random sample is used (the same one in every run), 0 uses all reads (Default: 200 for germline, 0 for somatic)</li>
   <li><code>-btg, --bamIsTagged</code>: Reads in BAM are phased (Default: false). The HP tags are only compared inside one phase block (PS tag): if the reads of a region come from more than one phase block, the HP values of the blocks are matched by the read lengths. Reads without HP tag are put to the HP cluster with the closest median read length.</li>
   <li><code>-qs, --quality_score</code>: Minimum quality score for a read to be considered (Default: 10, Max: 60)</li>
   </ul>
@@ -219,7 +224,7 @@ Run `tandemtwister` from an activated environment using the command-first interf
   <p><strong>Reference-based Correction Parameters</strong></p>
   <ul>
     <li><code>-rtr, --refineTrRegions</code>: Refine the coordinates of tandem repeat regions using the reference genome (Default: false)</li>
-    <li><code>-tanCon, --tandem_run_threshold</code>: Maximum number of bases for merging tandem-repeat runs during reference-based refinement (Default: 2 × motif size)</li>
+    <li><code>-tanCon, --tandem_run_threshold</code>: Maximum number of bases for merging tandem-repeat runs during reference-based refinement (Default: 1)</li>
   </ul>
 </div>
 
@@ -229,9 +234,9 @@ Run `tandemtwister` from an activated environment using the command-first interf
   <li><code>-seps, --start_eps_str</code>: Start radian for clustering in STR regions (Default: 0.2)</li>
   <li><code>-sepv, --start_eps_vntr</code>: Start radian for clustering in VNTR regions (Default: 0.2)</li>
   <li><code>-minPF, --minPts_frac</code>: Min fraction of reads that should be in one cluster (Default: 0.12)</li>
-  <li><code>-nls, --noise_limit_str</code>: Noise limit for clustering in STR regions (Default: 0.2)</li>
-  <li><code>-nlv, --noise_limit_vntr</code>: Noise limit for clustering in VNTR regions (Default: 0.35)</li>
-  <li><code>-ci, --cluster_iter</code>: Number of iterations for clustering (Default: 20)</li>
+  <li><code>-nls, --noise_limit_str</code>: Noise limit for clustering in STR regions (Default: 0.4 for CCS, 0.2 for CLR/ONT)</li>
+  <li><code>-nlv, --noise_limit_vntr</code>: Noise limit for clustering in VNTR regions (Default: 0.3)</li>
+  <li><code>-ci, --cluster_iter</code>: Number of iterations for clustering (Default: 40)</li>
   <li><code>-roz, --removeOutliersZscore</code>: Remove outlier reads for phasing based on Z-score (Default: false)</li>
   <li><code>-abpoa, --use_abpoa</code>: Build the alleles with abPOA (partial order alignment) from all reads of a cluster instead of using one read of the cluster as the allele. Only used for CLR/ONT reads (CLR/ONT Default: true)</li>
   <li><code>-abpoa_cons, --abpoa_max_cons</code>: Number of abPOA consensus sequences built from all reads of a region before the clustering, 1 or 2 (Default: 2)</li>
@@ -275,6 +280,8 @@ tandemtwister germline \
 
 ## VCF INFO and FORMAT Field Descriptions
 
+`QUAL` is **not** a Phred score. It is a coverage value between 0 and 1: the number of used reads / 20, at most 1. `FILTER` is `LOWQUAL` if less than 8 reads support the alleles. `DP`, `CN`, `MI` and `SP` have the same allele order; a locus with only one allele has one value in `DP`, `MI` and `SP`.
+
 <table>
   <thead>
     <tr>
@@ -298,6 +305,11 @@ tandemtwister germline \
       <td><code>CN_ref</code></td>
       <td>INFO</td>
       <td>Number of repeat units (copy number) for the tandem repeat region in the reference sequence.</td>
+    </tr>
+    <tr>
+      <td><code>NOT_SPANNING</code></td>
+      <td>INFO</td>
+      <td>Number of reads that are cut off inside the repeat. They are not used for the genotype, but an allele may be longer than reported. Only written if there are such reads.</td>
     </tr>
     <tr>
       <td><code>CN</code></td>

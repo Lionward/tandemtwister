@@ -1,27 +1,24 @@
 #include "include/TandemTwister.hpp"
 
-// #include <mlpack/core.hpp>
-#include <mlpack/methods/dbscan.hpp>
-#include "mlpack/namespace_compat.hpp"
-#include <cassert>
+#include "include/Dbscan.hpp"
 
 
-float TandemTwister::calculateFeatureMeanInCluster(const std::vector<uint16_t>& cluster, const arma::mat &region_features, uint16_t dataIndex) {
+float TandemTwister::calculateFeatureMeanInCluster(const std::vector<uint32_t>& cluster, const arma::mat &region_features, uint16_t dataIndex) {
     float mean = 0;
-    for (uint16_t i = 0; i < cluster.size(); ++i) {
+    for (uint32_t i = 0; i < cluster.size(); ++i) {
         mean += region_features(cluster[i], dataIndex);
     }
     return mean / cluster.size();
 }
 
 
-std::vector<uint16_t> TandemTwister::removeOutlierReadsZScore(const arma::mat &data, float zThreshold, uint16_t columnIdx) {
-    std::vector<uint16_t> removedIndices;
+std::vector<uint32_t> TandemTwister::removeOutlierReadsZScore(const arma::mat &data, float zThreshold, uint16_t columnIdx) {
+    std::vector<uint32_t> removedIndices;
 
     float mean = arma::mean(data.col(columnIdx));
     float stdDev = arma::stddev(data.col(columnIdx));
 
-    for (uint16_t i = 0; i < data.n_rows; ++i) {
+    for (uint32_t i = 0; i < data.n_rows; ++i) {
         float zScore = (data(i, columnIdx) - mean) / stdDev;
 
         if (std::abs(zScore) > zThreshold) {
@@ -51,52 +48,10 @@ arma::mat TandemTwister::standardizeMatrix(arma::mat matrix) {
 
 
 
-std::tuple<std::vector<std::vector<uint16_t>>, std::vector<uint16_t>> TandemTwister::runDBSCAN(const arma::mat &features_matrix_stdandarized,float eps, uint16_t minPts)
+std::tuple<std::vector<std::vector<uint32_t>>, std::vector<uint32_t>> TandemTwister::runDBSCAN(const arma::mat &features_matrix_stdandarized,float eps, uint16_t minPts)
 {
     
-    const double epsilon = eps;
-    uint16_t minPoints = minPts;
-    
-    mlpack::DBSCAN<> dbscan(epsilon, minPoints);
-
-    arma::Row<size_t> assignments;
-
-    arma::mat transposed_features = features_matrix_stdandarized.t();
-    dbscan.Cluster(transposed_features, assignments);
-    
-    assert(assignments.n_elem == features_matrix_stdandarized.n_rows);
-    arma::Row<size_t> uniqueLabels = arma::unique(assignments);
-
-    std::vector<uint16_t> noise;
-    std::vector<std::vector<uint16_t>> clusters;
-    // put the clusters in a vector of vectors
-    for (uint16_t i = 0; i < uniqueLabels.n_elem; ++i)
-    {
-        if (uniqueLabels(i) != SIZE_MAX)
-        {
-            // Collect cluster points.
-            std::vector<uint16_t> clusterPoints;
-            for (uint16_t j = 0; j < assignments.n_elem; ++j)
-            {
-                if (assignments(j) == uniqueLabels(i))
-                {
-                    clusterPoints.push_back(j);
-                }
-            }
-            clusters.push_back(clusterPoints);
-        }
-        else 
-        {
-            // Collect noise points.
-            for (uint16_t j = 0; j < assignments.n_elem; ++j)
-            {
-                if (assignments(j) == SIZE_MAX)
-                {
-                    noise.push_back(j);
-                }
-            }
-        }
-    }
+    auto [clusters, noise] = tandemtwister::dbscan(features_matrix_stdandarized, eps, minPts);
     // sort the clusters by their size form the largest to the smallest
     std::sort(clusters.begin(), clusters.end(), [](auto  a, auto b) {
         return a.size() > b.size();
@@ -108,8 +63,8 @@ std::tuple<std::vector<std::vector<uint16_t>>, std::vector<uint16_t>> TandemTwis
 
 
 void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tuple<std::string,std::vector<Interval>,uint8_t>> &reads_intervals,std::vector<std::vector<std::tuple<std::string,std::vector<Interval>,std::string>>> & final_clusters , std::vector<std::pair<std::string,std::vector<Interval>>> & noise_cluster, uint16_t motif_length, const arma::mat &extra_features){
-    std::vector<std::vector<uint16_t>> clusters;
-    std::vector<uint16_t> noise;
+    std::vector<std::vector<uint32_t>> clusters;
+    std::vector<uint32_t> noise;
     // std::cout << "The number of reads in the region " << region_features.n_rows << std::endl;
     float eps = 0;
     unsigned int iterations = 0;
@@ -136,15 +91,15 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
     float zThreshold = 2; 
     uint16_t columnIdx = 0; // The column index of the column to remove outliers from
     // if the reads type is not CCS and the number of reads is larger than 2, remove the outliers
-    std::vector<uint16_t> outliers_idx = {};
+    std::vector<uint32_t> outliers_idx = {};
     if ( this->remove_outliers_zscore && region_features.n_rows > 2) {
         outliers_idx = removeOutlierReadsZScore(region_features, zThreshold , columnIdx);
-        for (uint16_t i = 0; i < outliers_idx.size(); ++i) {
+        for (uint32_t i = 0; i < outliers_idx.size(); ++i) {
             noise_cluster.push_back(std::make_pair(std::get<0>(reads_intervals[outliers_idx[i]]), std::get<1>(reads_intervals[outliers_idx[i]])));
         }
         if (!outliers_idx.empty() && outliers_idx.size() < standardized_features.n_rows) {
                 // get the indices of features that are not outliers
-                for (int16_t idx = standardized_features.n_rows - 1; idx >= 0; --idx) {
+                for (int32_t idx = standardized_features.n_rows - 1; idx >= 0; --idx) {
                     if (std::find(outliers_idx.begin(), outliers_idx.end(), idx) != outliers_idx.end()) {
                         // remove the interval from the reads_intervals and the feature row from the features
                         standardized_features.shed_row(idx);
@@ -176,7 +131,7 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
         if (allColumnsEqual) {
             final_clusters.resize(2);
             // std::cout << "All features are equal, not need for clustering" << std::endl;
-            for (uint16_t i = 0; i < standardized_features.n_rows; ++i) {
+            for (uint32_t i = 0; i < standardized_features.n_rows; ++i) {
                 auto read_name = std::get<0>(reads_intervals[i]);
                 auto read_intervals = std::get<1>(reads_intervals[i]);
                 std::string cluster_features = "";
@@ -192,7 +147,9 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
 
     std::tie(clusters, noise) = runDBSCAN(standardized_features, eps, minPts);
 
-    while (noise.size() >= noise_limit ){
+    // without noise there is nothing to improve. for a few reads noise_limit is 0, then "noise.size() >= noise_limit" is always true
+    // and eps was increased until both alleles were merged (e.g. 4 ONT reads)
+    while (!noise.empty() && noise.size() >= noise_limit ){
         std::tie(clusters, noise) = runDBSCAN(standardized_features, eps, minPts);
         eps += 0.1;
         ++iterations;
@@ -208,6 +165,28 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
         }
         return a.size() > b.size();
     });
+    // the molecules of a long expansion often have all different lengths (somatic instability), so they are no dense cluster and DBSCAN
+    // calls them noise. if there is only one allele and enough noise reads are much longer, these reads are the second allele.
+    // before, these regions came out as homozygous for the short allele
+    if (clusters.size() == 1 && !noise.empty()) {
+        double longest_in_cluster = 0;
+        for (const uint32_t read : clusters[0]) {
+            longest_in_cluster = std::max(longest_in_cluster, region_features(read, 0));
+        }
+        const double min_expanded_length = std::max(1.5 * longest_in_cluster, longest_in_cluster + 50.0);
+        std::vector<uint32_t> expanded;
+        std::vector<uint32_t> other_noise;
+        for (const uint32_t read : noise) {
+            (region_features(read, 0) >= min_expanded_length ? expanded : other_noise).push_back(read);
+        }
+        if (expanded.size() >= std::max<size_t>(3, minPts)) {
+            spdlog::debug("{} noise reads are much longer than the only cluster, they are used as the second allele", expanded.size());
+            clusters.push_back(expanded);
+            noise = other_noise;
+            std::stable_sort(clusters.begin(), clusters.end(), [](const auto& a, const auto& b) { return a.size() > b.size(); });
+        }
+    }
+
     /* VISULIZE CLUSTERS */
     spdlog::debug("The number of clusters: {}", clusters.size());
     spdlog::debug("The number of noise: {}/{}", noise.size(), standardized_features.n_rows);
@@ -216,9 +195,9 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
 
 
     // prnt the the clusters with their features
-    for (uint16_t i = 0; i < clusters.size(); ++i) {
+    for (uint32_t i = 0; i < clusters.size(); ++i) {
         spdlog::debug("Cluster {}: ", i);
-        for (uint16_t j = 0; j < clusters[i].size(); ++j) {
+        for (uint32_t j = 0; j < clusters[i].size(); ++j) {
             std::string cluster_features;
             for (uint16_t k = 0; k < region_features.n_cols; ++k) {
                 cluster_features += fmt::format("{} ", region_features(clusters[i][j], k));
@@ -227,7 +206,7 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
         }
     }
     spdlog::debug("Noise: ");
-    for (uint16_t i = 0; i < noise.size();++i){
+    for (uint32_t i = 0; i < noise.size();++i){
         string noise_features;
         for (uint16_t k = 0; k < region_features.n_cols; ++k) {
             noise_features += fmt::format("{} ", region_features(noise[i], k));
@@ -240,7 +219,7 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
     // if all the reads are noise, add them to the first cluster
     if (clusters.empty()){
         std::vector<std::tuple<std::string,std::vector<Interval>,std::string>> cluster_reads;
-        for (uint16_t i = 0; i< standardized_features.n_rows;++i){
+        for (uint32_t i = 0; i< standardized_features.n_rows;++i){
             auto read_name = std::get<0>(reads_intervals[i]);
             auto read_intervals = std::get<1>(reads_intervals[i]);
             std::string cluster_features = "";
@@ -254,9 +233,9 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
         return;
     }
 
-    for (uint16_t i = 0; i < clusters.size(); ++i) {
+    for (uint32_t i = 0; i < clusters.size(); ++i) {
         std::vector<std::tuple<std::string,std::vector<Interval>, std::string>> cluster_reads;
-        for (uint16_t j = 0; j < clusters[i].size(); ++j) {
+        for (uint32_t j = 0; j < clusters[i].size(); ++j) {
             auto read_name = std::get<0>(reads_intervals[clusters[i][j]]);
             auto read_intervals = std::get<1>(reads_intervals[clusters[i][j]]);
             std::string cluster_features = "";
@@ -269,7 +248,7 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
         final_clusters.push_back(cluster_reads);
     }
 
-    for (uint16_t i = 0; i< noise.size();++i){
+    for (uint32_t i = 0; i< noise.size();++i){
 
         auto read_name = std::get<0>(reads_intervals[noise[i]]);
         auto read_intervals = std::get<1>(reads_intervals[noise[i]]);
@@ -292,15 +271,19 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
         }
         float cn1_diff = 0.0;
         float cn2_diff = 0.0;
-        for (uint16_t i = 2; i < clusters.size(); ++i) {
+        for (uint32_t i = 2; i < clusters.size(); ++i) {
             auto& cluster = clusters[i];
 
-            for (uint16_t j = 0; j < cluster.size(); ++j) {
+            for (uint32_t j = 0; j < cluster.size(); ++j) {
                 // Accessing elements from a tuple requires std::get<N>(tuple)
                 auto& read_tuple = reads_intervals[cluster[j]];
                 auto& read_name = std::get<0>(read_tuple);
                 auto& read_intervals = std::get<1>(read_tuple);
-                auto& read_feature = std::get<2>(read_tuple);
+                // the same feature string as for the other reads of the cluster (before it was the hp value)
+                std::string read_feature = "";
+                for (arma::uword k = 4; k < region_features.n_cols; ++k) {
+                    read_feature += fmt::format("{} ", region_features(cluster[j], k));
+                }
                 float avg_diff_first = 0.0;
                 float avg_diff_second = 0.0;
                 
@@ -330,10 +313,10 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
                 if (avg_diff_first <= avg_diff_second && cn1_diff <= max_allowed_cn_error) {
                     spdlog::debug("Adding  read to first cluster");
                     
-                    final_clusters[0].emplace_back(read_name, read_intervals, std::string(1, read_feature));
+                    final_clusters[0].emplace_back(read_name, read_intervals, read_feature);
                 } else if (avg_diff_second <= avg_diff_first && cn2_diff <= max_allowed_cn_error) {
                     spdlog::debug("Adding  read to second cluster");
-                    final_clusters[1].emplace_back(read_name, read_intervals, std::string(1, read_feature));
+                    final_clusters[1].emplace_back(read_name, read_intervals, read_feature);
                 } else {
                     spdlog::debug("Error too high, adding to noise cluster");
                     noise_cluster.emplace_back(read_name, read_intervals);

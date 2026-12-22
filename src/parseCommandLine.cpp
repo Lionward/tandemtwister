@@ -71,8 +71,9 @@ const std::vector<OptionInfo> kAllOptions = {
     {{"--output_file_statistics"}, "Optional phasing summary output file", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-pad", "--padding"}, "Padding around the STR region when extracting reads (default: 0)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-kcr", "--keepCutReads"}, "Retain reads trimmed during preprocessing (default: false)", "Read Extraction", false, true, {"germline", "somatic"}},
-    {{"-minR", "--minReadsInRegion"}, "Minimum spanning reads required per region (default: 2)", "Read Extraction", false, true, {"germline", "somatic"}},
+    {{"-minR", "--minReadsInRegion"}, "Minimum spanning reads required per region (default: 4)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-btg", "--bamIsTagged"}, "Treat BAM as pre-tagged/phased (default: false)", "Read Extraction", false, true, {"germline", "somatic"}},
+    {{"-maxR", "--maxReadsInRegion"}, "Maximum reads used per region, randomly selected, 0 = all (default: 200 for germline, 0 for somatic)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-qs", "--quality_score"}, "Minimum read quality score (default: 10, max: 60)", "Read Extraction", false, true, {"germline", "somatic"}},
     
     // Methylation (germline/somatic only)
@@ -81,15 +82,15 @@ const std::vector<OptionInfo> kAllOptions = {
     
     // Reference-based Correction (germline/somatic only)
     {{"-rtr", "--refineTrRegions"}, "Refine tandem repeat regions (default: false)", "Reference-based Correction Parameters", false, true, {"germline", "somatic"}},
-    {{"-tanCon", "--tandem_run_threshold"}, "Maximum bases for merging tandem-repeat runs (default: 2 × motif size)", "Reference-based Correction Parameters", false, true, {"germline", "somatic"}},
+    {{"-tanCon", "--tandem_run_threshold"}, "Maximum bases for merging tandem-repeat runs (default: 1)", "Reference-based Correction Parameters", false, true, {"germline", "somatic"}},
     
     
     // Clustering (germline/somatic only)
     {{"-seps", "--start_eps_str"}, "Initial epsilon for STR clustering (default: 0.2)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-sepv", "--start_eps_vntr"}, "Initial epsilon for VNTR clustering (default: 0.2)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-minPF", "--minPts_frac"}, "Minimum read fraction per cluster (default: 0.12)", "Clustering", false, true, {"germline", "somatic"}},
-    {{"-nls", "--noise_limit_str"}, "Noise limit for STR clustering (default: 0.2)", "Clustering", false, true, {"germline", "somatic"}},
-    {{"-nlv", "--noise_limit_vntr"}, "Noise limit for VNTR clustering (default: 0.35)", "Clustering", false, true, {"germline", "somatic"}},
+    {{"-nls", "--noise_limit_str"}, "Noise limit for STR clustering (default: 0.4 for CCS, 0.2 for CLR/ONT)", "Clustering", false, true, {"germline", "somatic"}},
+    {{"-nlv", "--noise_limit_vntr"}, "Noise limit for VNTR clustering (default: 0.3)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-ci", "--cluster_iter"}, "Number of clustering iterations (default: 40)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-roz", "--removeOutliersZscore"}, "Remove outliers before phasing (default: false)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-abpoa", "--use_abpoa"}, "Build the alleles with abPOA, only for CLR/ONT (default: true for CLR/ONT)", "Clustering", false, true, {"germline", "somatic"}},

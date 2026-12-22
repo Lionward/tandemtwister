@@ -46,7 +46,7 @@ std::string TandemTwister::generateRegionGenotypeResult(
     const std::string &region,
     std::vector<uint32_t> copy_numbers,
     uint16_t CN_reference_all_runs,
-    uint16_t num_reads_covering_TR
+    uint32_t num_reads_covering_TR
     ) {
 
 
