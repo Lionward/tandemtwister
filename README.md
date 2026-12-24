@@ -62,7 +62,7 @@
 
 3. Consensus Alleles for Noisy Reads: for CLR and ONT reads, TandemTwister builds each allele with abPOA from all reads of the haplotype cluster instead of using a single read, so the sequencing errors of single reads don't end up in the reported alleles.
 
-4. Speed and Scalability: Optimized for efficiency, TandemTwister supports multi-processing and can complete genotyping analyses for approximately 1.2 Mio regions in under 20 minutes using 32 threads.
+4. Speed and Scalability: Optimized for efficiency, TandemTwister supports multi-processing and can complete genotyping analyses for approximately 1.2 Mio regions in under 20 minutes using 32 threads. The loci are processed in blocks of neighbouring loci whose reads are read in one sorted pass, so a read that covers several loci is decompressed only once.
 ## Visualization Tool: ProleTRact
 
 TandemTwister comes with a companion visualization tool, [**ProleTRact**](https://github.com/Lionward/ProleTRact), which enables interactive exploration and visualization of genotyped tandem repeats. After running TandemTwister, you can use PRoleTRact to visulize the regions you're analyzing.  
@@ -175,7 +175,7 @@ Run `tandemtwister` from an activated environment using the command-first interf
   <li>
     <strong>Arguments</strong>
     <ul>
-      <li><code>-b, --bam</code> &nbsp; Path to the BAM file of the aligned reads to the reference genome.</li>
+      <li><code>-b, --bam</code> &nbsp; Path to the BAM or CRAM file of the aligned reads to the reference genome (indexed). For CRAM, only the read fields TandemTwister uses are decoded (no tags unless <code>-btg</code> or <code>-meth</code> is set, no MD/NM rebuild); the calls are the same.</li>
       <li><code>-r, --ref</code> &nbsp; Path to the input reference file (e.g., .fa/.fna).</li>
       <li><code>-m, --motif_file</code> &nbsp; Path to the file containing reference coordinates and motif sequence (BED/TSV/CSV).</li>
       <li><code>-o, --output_file</code> &nbsp; Output file containing region, motif, hap1 and hap2 copy numbers.</li>

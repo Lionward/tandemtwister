@@ -141,6 +141,138 @@ namespace {
     }
 }
 
+namespace {
+    // reads of a block of neighbouring loci, read with one sorted pass over the BAM/CRAM.
+    // before, every locus had its own index query (sam_itr_querys), so a long read that covers several loci was decompressed
+    // once for each of them, and every query started reading well before the locus because of the long reads
+    // (on chr20 of HG002 with -btg 1 more than half of the run time was the BAM decompression).
+    // now one multi-region iterator (sam_itr_regarray) gets all reads of the block in file order, each read only once, and
+    // keeps the reads in a window as long as a later locus of the block can still use them.
+    // for each locus the window gives exactly the reads that its own query gave before, in the same order (file order),
+    // with the same overlap rule as htslib (read start < region end and read end > region start), so the calls do not change.
+    // the loci of a block have to be on one chromosome and sorted by their start, process_chunk_reads makes the blocks like this
+    class SortedReadWindow {
+    public:
+        SortedReadWindow(samFile* fp, bam_hdr_t* h, hts_idx_t* idx, const std::vector<std::string>& regions, int min_mapq) : fp_(fp), min_mapq_(min_mapq) {
+            /**
+             * Open one multi-region iterator over all loci of a block
+             * @param fp: The BAM/CRAM file of the thread
+             * @param h: The header
+             * @param idx: The index
+             * @param regions: The regions of the loci (chr:start-end with the padding, the same strings as for sam_itr_querys)
+             * @param min_mapq: The minimum mapping quality (-qs), reads below it are not kept
+             */
+            if (regions.empty()) {
+                exhausted_ = true;
+                return;
+            }
+            // sam_itr_regarray wants a char** and parses the strings when the iterator is made
+            std::vector<char*> region_ptrs;
+            region_ptrs.reserve(regions.size());
+            for (const auto& region : regions) {
+                region_ptrs.push_back(const_cast<char*>(region.c_str()));
+            }
+            iter_ = sam_itr_regarray(idx, h, region_ptrs.data(), static_cast<unsigned int>(region_ptrs.size()));
+            if (iter_ == nullptr) {
+                spdlog::error("Failed to fetch iterator for the block starting with region {}", regions.front());
+                exhausted_ = true;
+            }
+        }
+
+        ~SortedReadWindow() {
+            for (bam1_t* read : window_) {
+                bam_destroy1(read);
+            }
+
+            if (pending_ != nullptr) {
+                bam_destroy1(pending_);
+            }
+            if (iter_ != nullptr) {
+                hts_itr_destroy(iter_);
+            }
+        }
+
+        SortedReadWindow(const SortedReadWindow&) = delete;
+        SortedReadWindow& operator=(const SortedReadWindow&) = delete;
+
+        const std::vector<bam1_t*>& readsOverlapping(hts_pos_t region_begin, hts_pos_t region_end) {
+            /**
+             * Get the reads of one locus
+             * @param region_begin: The 0-based start of the region (start_pos - 1, as htslib parses chr:start_pos-end_pos)
+             * @param region_end: The 0-based end of the region, exclusive (end_pos)
+             * @return: The reads that overlap the region, in file order. The pointers stay valid until the next call
+             */
+            // the reads come sorted by their start, so I read until the first read that starts after the end of the region,
+            // this read is kept for the next locus
+            while (!exhausted_) {
+                if (pending_ == nullptr) {
+                    pending_ = bam_init1();
+                    pending_is_read_ = false;
+                }
+                if (!pending_is_read_) {
+                    int status = sam_itr_next(fp_, iter_, pending_);
+                    if (status < 0) {
+                        // -1 is the normal end, everything below is an error (e.g. a truncated bam file). I stop as v0.4.2
+                        // does for one locus, the thread is then marked as failed and no VCF is written
+                        if (status < -1) {
+                            throw std::runtime_error("could not read the alignments of a block of regions (is the bam file truncated or the index old?)");
+                        }
+                        bam_destroy1(pending_);
+                        pending_ = nullptr;
+                        exhausted_ = true;
+                        break;
+                    }
+                    pending_is_read_ = true;
+                }
+                if (pending_->core.pos >= region_end) {
+                    break;
+                }
+                // processLongReads skips these reads for every locus (secondary, supplementary, duplicate, QC fail or a
+                // mapping quality below -qs), so they are not kept in the window. in pileups (e.g. next to the centromeres,
+                // where all reads have MAPQ < 10) the window would otherwise hold thousands of long reads.
+                // the record is then used again for the next read
+                const uint16_t skip_flags = BAM_FSECONDARY | BAM_FSUPPLEMENTARY | BAM_FDUP | BAM_FQCFAIL;
+                if ((pending_->core.flag & skip_flags) || static_cast<int>(pending_->core.qual) < min_mapq_) {
+                    pending_is_read_ = false;
+                    continue;
+                }
+                window_.push_back(pending_);
+                pending_ = nullptr;
+            }
+            // a read that ends before the start of this locus can not overlap a later locus either (they start at the same
+            // position or later), so it is freed here
+            size_t kept = 0;
+            for (size_t i = 0; i < window_.size(); ++i) {
+                if (bam_endpos(window_[i]) <= region_begin) {
+                    bam_destroy1(window_[i]);
+                    continue;
+                }
+                window_[kept] = window_[i];
+                ++kept;
+            }
+            window_.resize(kept);
+            selected_.clear();
+            for (bam1_t* read : window_) {
+                if (read->core.pos < region_end && bam_endpos(read) > region_begin) {
+                    selected_.push_back(read);
+                }
+            }
+            return selected_;
+        }
+
+    private:
+        samFile* fp_ = nullptr;
+        hts_itr_t* iter_ = nullptr;
+        bam1_t* pending_ = nullptr;
+        bool exhausted_ = false;
+        std::vector<bam1_t*> window_;
+        std::vector<bam1_t*> selected_;
+        // false when pending_ is allocated but does not hold a read yet (it was skipped and is used for the next read)
+        bool pending_is_read_ = false;
+        int min_mapq_ = 0;
+    };
+}
+
 
 bool TandemTwister::IsMotifRun(const std::vector<Interval> & intervals, const std::vector<uint16_t>& motif_lengths){
     /**
@@ -892,14 +1024,13 @@ static std::vector<std::string> random_subset(std::vector<std::string> sequences
 }
 
 
-regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,const size_t start_pos, const size_t end_pos, const std::string& region, 
+regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_reads, const size_t start_pos, const size_t end_pos, const std::string& region, 
                                     std::vector<std::string>& motifs, uint16_t motif_size, ::string &chr,
                                     std::vector<std::pair<uint32_t, uint32_t>> &tandem_runs,
                                     std::string &cut_reads_fasta, const std::vector<uint16_t>& lcp, faidx_t* fai) {
     /**
      * Process long reads
-     * @param fp: The file pointer
-     * @param iter: The iterator
+     * @param locus_reads: The reads that overlap the query region of the locus, in file order (SortedReadWindow)
      * @param start_pos: The start position
      * @param end_pos: The end position
      * @param region: The region
@@ -1246,11 +1377,11 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
     // sample is taken (reservoir sampling: every read has the same chance). before only the first 201 reads were used, these are
     // the reads that start furthest to the left, so long reads (and the alleles that are on them) were preferred.
     // here the reads are only checked and kept, only the selected ones are analysed
-    int next_read = -1;
+    // the reads belong to the SortedReadWindow of the block, they are only read here and the window frees them
     if (this->max_reads == 0) {
-        while ((next_read = sam_itr_next(fp, iter, reads)) >= 0) {
-            if (is_usable_read(reads)) {
-                analyse_read(reads);
+        for (bam1_t* locus_read : locus_reads) {
+            if (is_usable_read(locus_read)) {
+                analyse_read(locus_read);
             }
         }
     }
@@ -1259,22 +1390,21 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         std::vector<std::pair<uint64_t, BamRead>> selected; // the number of the read in the region and the read
         std::mt19937_64 rng(region_seed(region));
         uint64_t n_usable = 0;
-        while ((next_read = sam_itr_next(fp, iter, reads)) >= 0) {
-            if (!is_usable_read(reads)) {
+        for (bam1_t* locus_read : locus_reads) {
+            if (!is_usable_read(locus_read)) {
                 continue;
             }
             const uint64_t read_number = n_usable++;
             if (selected.size() < this->max_reads) {
-                selected.emplace_back(read_number, BamRead(bam_dup1(reads), &bam_destroy1));
+                selected.emplace_back(read_number, BamRead(bam_dup1(locus_read), &bam_destroy1));
                 continue;
             }
+            // the same random numbers as before, so the same reads are selected; the window owns its reads, so the
+            // selected one is copied
             const uint64_t slot = rng() % n_usable;
             if (slot < selected.size()) {
-                // swapping the pointers replaces the read without copying it
-                bam1_t* replaced = selected[slot].second.release();
-                selected[slot].second.reset(reads);
+                selected[slot].second.reset(bam_dup1(locus_read));
                 selected[slot].first = read_number;
-                reads = replaced;
             }
         }
         // back to the order of the bam file
@@ -1286,11 +1416,6 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
             analyse_read(read.second.get());
             read.second.reset(); // free the read as early as possible
         }
-    }
-    // -1 is the normal end of the region, everything below is an error (e.g. a truncated bam file)
-    if (iter != nullptr && next_read < -1) {
-        bam_destroy1(reads);
-        throw std::runtime_error("could not read the alignments of region " + region + " (is the bam file truncated or the index old?)");
     }
 
     if (n_clipped_spanning > 0) {
@@ -1766,11 +1891,10 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
 
 
 
-std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(size_t start_dict, size_t end_dict, samFile* fp, bam_hdr_t* h, hts_idx_t* idx, faidx_t* fai,std::string & cut_reads_fasta) {
+std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::vector<size_t>& locus_indices, samFile* fp, bam_hdr_t* h, hts_idx_t* idx, faidx_t* fai,std::string & cut_reads_fasta) {
     /**
      * Process chunk reads
-     * @param start_dict: The start dictionary
-     * @param end_dict: The end dictionary
+     * @param locus_indices: The loci of one block (indices in TR_regions), on one chromosome and sorted by their start
      * @param fp: The file pointer
      * @param h: The header
      * @param idx: The index
@@ -1790,12 +1914,27 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(size_t start_
     std::vector<std::string> chunk_genotype_results; // this is a vector of genotype results for the regions for each process
     std::vector<vcfRecordInfoReads> chunk_genotype_records; // this is a vector of genotype results for the regions for each process
     std::string TR_type ="";
-    hts_itr_t* iter = nullptr;
     uint16_t motif_size = 0;
     // same condition as in processLongReads, if true the alleles are abPOA consensus sequences
     const bool use_abpoa_path = (this->use_abpoa && (this->reads_type == "CLR" || this->reads_type == "ONT"));
 
-    for (size_t j = start_dict; j < end_dict; ++j){
+    // the query regions of all loci of the block (the same as in the loop below, anchor_max_distance wider than the locus),
+    // the reads of the block are then read in one sorted pass (SortedReadWindow) instead of one index query per locus
+    std::vector<std::string> block_regions;
+    block_regions.reserve(locus_indices.size());
+    for (size_t j : locus_indices) {
+        std::tie(chr, start, end) = parse_region(this->TR_regions, j);
+        start_pos = (std::stoi(start) - this->padding > 0) ? std::stoi(start) - this->padding : 1;
+        end_pos = std::stoi(end) + this->padding;
+        if (start_pos == end_pos || end_pos < start_pos) {
+            continue;
+        }
+        const int64_t block_query_start = std::max<int64_t>(static_cast<int64_t>(start_pos) - tandemtwister::anchor_max_distance - 1, 1);
+        block_regions.push_back(chr + ":" + std::to_string(block_query_start) + "-" + std::to_string(end_pos + tandemtwister::anchor_max_distance + 1));
+    }
+    SortedReadWindow read_window(fp, h, idx, block_regions, this->quality_score);
+
+    for (size_t j : locus_indices){
         std::vector<std::string> motifs = std::get<1>(this->TR_regions[j]);
         std::sort(motifs.begin(), motifs.end());
         const std::vector<uint16_t> lcp = computeLCP(motifs);
@@ -1859,11 +1998,10 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(size_t start_
         tandem_runs.clear();
         // a bit wider than the region: the alignment of a clipped read can end just before or start just behind the repeat
         const int64_t query_start = std::max<int64_t>(static_cast<int64_t>(start_pos) - tandemtwister::anchor_max_distance - 1, 1);
-        const std::string query_region = chr + ":" + std::to_string(query_start) + "-" + std::to_string(end_pos + tandemtwister::anchor_max_distance + 1);
-        iter = sam_itr_querys(idx, h, query_region.c_str());
-        if (iter == NULL) {
-                spdlog::error("Failed to fetch iterator for region {}", std::get<0>(this->TR_regions[j]));
-        }
+        // the reads of this locus from the sorted pass over the block: the same reads as sam_itr_querys(query_region) gives
+        // (htslib reads chr:a-b as the 0-based half-open interval [a - 1, b))
+        const std::vector<bam1_t*>& locus_reads = read_window.readsOverlapping(static_cast<hts_pos_t>(query_start) - 1,
+                                                                               static_cast<hts_pos_t>(end_pos + tandemtwister::anchor_max_distance + 1));
 
         // initialize the result region
         std::string result_region = "";
@@ -1884,7 +2022,7 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(size_t start_
         // clear the sequence
         seq.clear();
         // process the long reads
-        regionResult region_results = processLongReads(fp, iter, start_pos, end_pos, region,  motifs,motif_size, chr,tandem_runs_positions,cut_reads_fasta,lcp, fai);//
+        regionResult region_results = processLongReads(locus_reads, start_pos, end_pos, region,  motifs,motif_size, chr,tandem_runs_positions,cut_reads_fasta,lcp, fai);//
         // get the motif ids for the reference
         std::vector<uint16_t> motif_ids_reference = get_motif_ids(path_reference);
         // get the reference coordinates
@@ -1954,7 +2092,6 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(size_t start_
             recordInfo.n_not_spanning = region_results.n_not_spanning;
         }
 
-        hts_itr_destroy(iter);
         // add the recordInfo to the chunk genotype records
         chunk_genotype_records.push_back(recordInfo);
         // clear the tandem runs positions
@@ -1982,14 +2119,50 @@ void TandemTwister::processRegionsForLongReadsInput() {
     double peak_rss = 0.0;
     double peak_vm = 0.0;
 
-    uint32_t num_threads = std::min(this->num_threads, static_cast<uint32_t>(this->TR_regions.size()));
-    uint32_t num_of_regions = this->TR_regions.size() / num_threads;
+    // the loci are sorted by chromosome and start and cut into blocks of neighbouring loci on one chromosome. the reads of a
+    // block are read in one sorted pass (SortedReadWindow in process_chunk_reads), so a read that covers several loci of the
+    // block is decompressed only once. before, every thread got every n-th locus of the catalog sorted by length (good for
+    // the balance, but then the loci of a thread were far apart and every locus had its own index query).
+    // the threads take the next free block until all blocks are done, this keeps the balance also with a few long VNTRs.
+    // the calls of a locus do not depend on the thread or the order, and the VCF is sorted at the end
+    std::vector<std::tuple<std::string, int64_t, int64_t, size_t>> sorted_loci; // chr, start, end, index in TR_regions
+    sorted_loci.reserve(this->TR_regions.size());
+    for (size_t j = 0; j < this->TR_regions.size(); ++j) {
+        std::string locus_chr, locus_start, locus_end;
+        std::tie(locus_chr, locus_start, locus_end) = parse_region(this->TR_regions, j);
+        sorted_loci.emplace_back(locus_chr, std::stoll(locus_start), std::stoll(locus_end), j);
+    }
+    std::sort(sorted_loci.begin(), sorted_loci.end());
+    // blocks of at most 64 loci, smaller for small catalogs so that each thread gets about 8 blocks
+    const size_t threads_wanted = std::max<size_t>(1, this->num_threads);
+    const size_t block_size = std::clamp<size_t>(sorted_loci.size() / (threads_wanted * 8), 1, 64);
+    std::vector<std::vector<size_t>> locus_blocks;
+    for (size_t k = 0; k < sorted_loci.size(); ++k) {
+        const bool new_chromosome = (k > 0 && std::get<0>(sorted_loci[k]) != std::get<0>(sorted_loci[k - 1]));
+        if (locus_blocks.empty() || new_chromosome || locus_blocks.back().size() >= block_size) {
+            locus_blocks.emplace_back();
+        }
+        locus_blocks.back().push_back(std::get<3>(sorted_loci[k]));
+    }
+    // the blocks are handed out spread over the genome (0, s, 2s, ..., 1, s + 1, ...), so the threads that run at the same time
+    // work in different regions. in genome order the threads worked on neighbouring blocks together, and where many long
+    // VNTRs are close to each other all threads built their large alignment matrices at the same time (more peak memory).
+    // inside a block the loci stay in order for the sorted read pass
+    const size_t block_stride = std::max<size_t>(1, threads_wanted);
+    std::vector<size_t> block_order;
+    block_order.reserve(locus_blocks.size());
+    for (size_t offset = 0; offset < block_stride; ++offset) {
+        for (size_t block = offset; block < locus_blocks.size(); block += block_stride) {
+            block_order.push_back(block);
+        }
+    }
+    std::atomic<size_t> next_block{0};
+
+    uint32_t num_threads = std::min(this->num_threads, static_cast<uint32_t>(locus_blocks.size()));
+    num_threads = std::max<uint32_t>(num_threads, 1);
     std::atomic<bool> thread_failed{false};
     // Lambda function for thread worker
     auto thread_worker = [&](size_t thread_id) {
-        uint32_t start = thread_id * num_of_regions;
-        uint32_t end = (thread_id == num_threads - 1) ? this->TR_regions.size() : (thread_id + 1) * num_of_regions;
-        
         samFile* fp = NULL;
         bam_hdr_t* h = NULL;
         hts_idx_t* idx = NULL;
@@ -2000,7 +2173,12 @@ void TandemTwister::processRegionsForLongReadsInput() {
             open_reference_file(this->input_reference, fai);
 
             std::string cut_reads_fasta = "";
-            std::vector<vcfRecordInfoReads> chunk_genotype_records = process_chunk_reads(start, end, fp, h, idx, fai, cut_reads_fasta);
+            std::vector<vcfRecordInfoReads> chunk_genotype_records;
+            // take the next free block until all blocks are done
+            for (size_t taken = next_block.fetch_add(1); taken < block_order.size(); taken = next_block.fetch_add(1)) {
+                std::vector<vcfRecordInfoReads> block_records = process_chunk_reads(locus_blocks[block_order[taken]], fp, h, idx, fai, cut_reads_fasta);
+                chunk_genotype_records.insert(chunk_genotype_records.end(), block_records.begin(), block_records.end());
+            }
 
             // Collect results thread-safely (file writing done in main thread)
             {

@@ -166,6 +166,31 @@ bool TandemTwister::hasOneCopy(const std::string& chr, int64_t start, int64_t en
 }
 
 
+void TandemTwister::set_cram_decode_fields(samFile* fp) {
+    /**
+     * @brief Tell htslib which fields of a CRAM read to decode.
+     *
+     * I need the name (read names group the reads), flag, contig, position, mapping quality, CIGAR and sequence
+     * of every read, and the base qualities for the local SNV phasing. The tags are only read for the HP/PS
+     * haplotags (-btg) and the MM/ML methylation tags (-meth), so they are decoded only then. The mate fields
+     * and the MD/NM tags are never used. The calls are the same as with a full decode, only faster.
+     *
+     * @param fp an open CRAM file whose header has not been read yet
+     */
+    int fields = SAM_QNAME | SAM_FLAG | SAM_RNAME | SAM_POS | SAM_MAPQ | SAM_CIGAR | SAM_SEQ | SAM_QUAL;
+    if (this->bamIsTagged || this->methylation) {
+        fields |= SAM_AUX;
+    }
+    if (hts_set_opt(fp, CRAM_OPT_REQUIRED_FIELDS, fields) != 0) {
+        spdlog::warn("Could not limit the decoded CRAM fields; all fields are decoded");
+    }
+    // MD and NM are rebuilt from the reference for every read unless I switch it off
+    if (hts_set_opt(fp, CRAM_OPT_DECODE_MD, 0) != 0) {
+        spdlog::warn("Could not switch off the MD/NM decoding of the CRAM file");
+    }
+}
+
+
 void TandemTwister::open_bam_file(const std::string& bam_file, samFile*& fp, bam_hdr_t*& h, hts_idx_t*& idx) {
     /**
      * @brief Open the BAM file.
@@ -177,6 +202,14 @@ void TandemTwister::open_bam_file(const std::string& bam_file, samFile*& fp, bam
     if (fp == NULL) {
         spdlog::error("Failed to open BAM file {}", bam_file);
         throw std::runtime_error("Error opening BAM file.");
+    }
+
+    // for CRAM I let htslib decode only the fields I use, which has to be set before the header is read.
+    // by default htslib decodes every field and rebuilds the MD and NM tags of each read, which I never read;
+    // on the chr20 CRAM of the benchmark that is ~9 s of decoding per pass instead of ~3.6 s.
+    // BAM stores the fields as they are, so there is nothing to skip and I leave it alone.
+    if (hts_get_format(fp)->format == cram) {
+        set_cram_decode_fields(fp);
     }
 
     h = sam_hdr_read(fp);
@@ -239,8 +272,10 @@ std::vector<std::tuple<std::string, std::vector<std::string>>> TandemTwister::re
      * 
      * @param regionFile The region file.
      * @return A vector of tuples containing the region and the motifs, sorted for balanced processing.
-     * 
+     *
      */
+    // for the reads input this order is not used anymore: processRegionsForLongReadsInput sorts the loci by position and
+    // cuts them into blocks of neighbouring loci, which the threads take one after the other (the balance comes from that)
     // open the file
     std::ifstream region_file(regionFile);
     if (!region_file.is_open()) {

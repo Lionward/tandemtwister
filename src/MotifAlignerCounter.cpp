@@ -3,118 +3,100 @@
 using IntervalScorePair = std::pair<Interval, std::tuple<int32_t, int32_t,int32_t>>;
 
 
-std::tuple<Interval,bool,uint32_t> back_track(const std::vector<int32_t>& matrix_s, const std::vector<std::pair<uint32_t, uint32_t>> & matrix_p, uint32_t j,uint32_t rows, uint32_t cols, int32_t threshold) { 
+// one row of the Smith-Waterman matrix of a motif against a read. Next to the score, each cell also carries what the
+// backtrace from this cell would find: the start column of the path and the highest score on the path
+struct MotifDpRow {
+    std::vector<int32_t> score;
+    std::vector<int32_t> path_best;
+    std::vector<uint32_t> path_start;
+};
+
+
+void motifSmithWatermanLastRow(const std::string& motif, const std::string& seq, uint16_t match_score, int16_t mismatch_penalty,
+                               int16_t gap_penalty, MotifDpRow& previous, MotifDpRow& current) {
     /**
-    * @brief Backtracks through a scoring matrix to find an interval and determine if it meets a threshold.
-    *
-    * This function traverses a scoring matrix and a corresponding pair matrix to identify an interval
-    * that meets a specified score threshold. It starts from the bottom-right of the matrix and moves
-    * backwards until it reaches the top or the left edge of the matrix.
-    *
-    * @param matrix_s A vector of integers representing the scoring matrix.
-    * @param matrix_p A vector of pairs representing the backtracking pointers for the scoring matrix.
-    * @param j The column index to start backtracking from.
-    * @param rows The number of rows in the scoring matrix.
-    * @param cols The number of columns in the scoring matrix.
-    * @param threshold The score threshold to determine if the interval is a match.
-    * @return A pair containing the interval and a boolean indicating if the interval meets the threshold.
-    *         The interval is represented by a struct with start, end, and motif_id fields.
-    *         The boolean is true if the interval's score meets or exceeds the threshold, false otherwise.
-    */
-    auto index = [&](int32_t i, int32_t j) { return i * cols + j; };
-    uint32_t intervalEnd = j;
-    uint32_t i = rows - 1;
-    Interval interval;
-    interval.start = 0;
-    interval.end = j;
-    interval.motif_id = 0;
-    std::pair<uint32_t, uint32_t> lastTrack;
-    bool isMatch = false;
-    int32_t current_score =  matrix_s[index(i,j)];
-    int32_t best_score = current_score;
-    while (j > 0 && i > 0) {
-        if (current_score  >= threshold){
-            isMatch = true;
-        }
-        lastTrack = matrix_p[index(i, j)];
-        i = lastTrack.first;
-        j = lastTrack.second;
-        current_score =  matrix_s[index(i,j)];
-        if (current_score > best_score){
-            best_score = current_score;
-        }
-    }
-    interval.start = lastTrack.second + 1;
-    interval.end = intervalEnd;
-    return std::make_tuple(interval, isMatch, best_score);
-}
-
-
-
-
-std::pair<std::vector<int32_t>, std::vector<std::pair<uint32_t, uint32_t>>> SWA(
-    const std::string& seq1,
-    const std::string& seq2,
-    uint16_t match_score,
-    int16_t mismatch_penalty,
-    int16_t gap_penalty,
-    int lcp_length,
-    std::vector<int32_t> &scoring_matrix,
-    std::vector<std::pair<uint32_t, uint32_t>> &matrix_pointers
-) {    /**
-    * @brief this function implements the Smith-Waterman algorithm for local alignment.
-
-    * This function implements the Smith-Waterman algorithm for local alignment. It uses dynamic programming
-    * to calculate the alignment score matrix and backtracking pointers for two sequences. The function also
-    * keeps track of the number of occurrences of each nucleotide in the second sequence.
-
-    *
-    * @param seq1  The first sequence to align.
-    * @param seq2 The second sequence to align.
-    * @param match_score The score for a match.
-    * @param mismatch_penalty The penalty for a mismatch.
-    * @param gap_penalty The penalty for a gap.
-    * @param lcp_length The length of the longest common prefix between the two sequences.
-    * @param scoring_matrix A vector of the previous scoring matrix.
-    * @param matrix_pointers A vector of the previous backtracking pointers.
-    * @return A pair containing the new scoring matrix and the backtracking pointers.
-    */
- 
-    uint32_t rows = seq1.length() + 1;
-    uint32_t cols = seq2.length() + 1;
-    auto index = [&](uint32_t i, uint32_t j) { return i * cols + j; };
-
-    scoring_matrix.resize(rows * cols, 0);
-    matrix_pointers.resize(rows * cols, {0, 0});
-
-    for (uint32_t i = lcp_length + 1; i <= seq1.length(); ++i) {
-        char char1 = seq1[i - 1];
-        #pragma omp smid (i)
-        for (uint32_t j = 1; j <= seq2.length(); ++j) {
-            char char2 = seq2[j - 1];
-            bool isMatch = (char1 == char2);
-            int32_t match = scoring_matrix[index(i - 1, j - 1)] + (isMatch ? match_score : mismatch_penalty);
-            int32_t delete_ = scoring_matrix[index(i - 1, j)] + gap_penalty;
-            int32_t insert = scoring_matrix[index(i, j - 1)] + gap_penalty;
-            int32_t score = std::max({match, delete_, insert, 0});
-
-            if (score == delete_ ) {
-                matrix_pointers[index(i, j)] = {i - 1, j};
-            } else if (score == match) {
-                matrix_pointers[index(i, j)] = {i - 1, j - 1};
-            } else if (score == insert) {
-                matrix_pointers[index(i, j)] = {i, j - 1};
-            } else {
-                matrix_pointers[index(i, j)] = {i - 1, j - 1}; // No backtracking if score is 0
+     * Fill the Smith-Waterman matrix of a motif (rows) against a sequence (columns) row by row and keep only two rows
+     * @param motif: The motif (rows of the matrix)
+     * @param seq: The sequence, e.g. the cut read (columns of the matrix)
+     * @param match_score: The score for a match
+     * @param mismatch_penalty: The penalty for a mismatch
+     * @param gap_penalty: The penalty for a gap
+     * @param previous: Buffer for one row, reused between the calls
+     * @param current: Buffer for one row, reused between the calls. At the end "previous" holds the last row
+     *                 (score, highest score on the path and start column of the path for every end column)
+     */
+    // before, the whole matrix was filled with a pointer (pair of uint32) in every cell and then, for every column of
+    // the last row, back_track followed the pointers up to the first row to get the start and the best score of the path.
+    // that walk was done for every position of every read and every motif (3.5 million calls on chr20 of HG002) and
+    // jumped all over the memory. here I carry the result of this walk forward instead: a cell takes the start and the
+    // best score of the cell its pointer points to, so the last row already has everything and the pointers are not needed.
+    // the pointer choice is the same as before (up first, then diagonal, then left, and diagonal if the score is clamped
+    // to 0), so the paths and with them the intervals are the same as with back_track.
+    // the path of back_track ends in the first row or the first column, these cells have the score 0 and are the end
+    // of the walk, so a cell that points there starts its path at (column of that cell + 1)
+    const uint32_t rows = motif.size() + 1;
+    const uint32_t cols = seq.size() + 1;
+    previous.score.assign(cols, 0);
+    previous.path_best.assign(cols, 0);
+    previous.path_start.assign(cols, 0);
+    current.score.assign(cols, 0);
+    current.path_best.assign(cols, 0);
+    current.path_start.assign(cols, 0);
+    for (uint32_t i = 1; i < rows; ++i) {
+        const char motif_char = motif[i - 1];
+        // the first column stays 0 in every row (the walk ends there)
+        current.score[0] = 0;
+        current.path_best[0] = 0;
+        current.path_start[0] = 0;
+        // the row above is the first row, so every pointer up or diagonal ends the walk
+        const bool row_above_is_first = (i == 1);
+        for (uint32_t j = 1; j < cols; ++j) {
+            const bool is_match = (motif_char == seq[j - 1]);
+            const int32_t match = previous.score[j - 1] + (is_match ? match_score : mismatch_penalty);
+            const int32_t delete_ = previous.score[j] + gap_penalty;
+            const int32_t insert = current.score[j - 1] + gap_penalty;
+            const int32_t score = std::max({match, delete_, insert, 0});
+            int32_t path_best = score;
+            uint32_t path_start = 0;
+            if (score == delete_) {
+                // pointer up to (i - 1, j)
+                if (row_above_is_first) {
+                    path_start = j + 1;
+                }
+                else {
+                    path_best = std::max(score, previous.path_best[j]);
+                    path_start = previous.path_start[j];
+                }
             }
-
-            scoring_matrix[index(i, j)] = score;
+            else if (score == match || score != insert) {
+                // pointer diagonal to (i - 1, j - 1), also when the score is clamped to 0
+                if (row_above_is_first || j == 1) {
+                    path_start = j;
+                }
+                else {
+                    path_best = std::max(score, previous.path_best[j - 1]);
+                    path_start = previous.path_start[j - 1];
+                }
+            }
+            else {
+                // pointer left to (i, j - 1)
+                if (j == 1) {
+                    path_start = 1;
+                }
+                else {
+                    path_best = std::max(score, current.path_best[j - 1]);
+                    path_start = current.path_start[j - 1];
+                }
+            }
+            current.score[j] = score;
+            current.path_best[j] = path_best;
+            current.path_start[j] = path_start;
         }
+        std::swap(previous, current);
     }
-
-
-return {std::cref(scoring_matrix), std::cref(matrix_pointers)};
 }
+
+
 
 
 std::vector<Interval> findBestIntervalSet(std::vector<std::vector<Interval>>& allIntervals) {
@@ -177,13 +159,13 @@ std::vector<Interval> findBestIntervalSet(std::vector<std::vector<Interval>>& al
 
 
 
-std::vector<Interval>  findMotifIntervals(std::string &seq, std::string& motif, double allowError, uint16_t matchScore, int16_t mismatchPenalty, int16_t gapPenalty, uint16_t motif_id,int lcp_length,std::vector<int32_t>& scoring_matrix, std::vector<std::pair<uint32_t, uint32_t>>& matrix_pointers) {
+std::vector<Interval>  findMotifIntervals(std::string &seq, std::string& motif, double allowError, uint16_t matchScore, int16_t mismatchPenalty, int16_t gapPenalty, uint16_t motif_id, MotifDpRow& previous_row, MotifDpRow& current_row) {
     /**
     * @brief  Find the intervals for a motif in a sequence.
 
     * This function finds the intervals for a motif in a sequence. It uses the Smith-Waterman algorithm
-    * to calculate the scoring matrix and backtracking pointers for the sequence and motif. It then
-    * backtracks through the scoring matrix to find the intervals that meet the threshold for a match.
+    * to get the last row of the scoring matrix, where every cell also has the start and the best score
+    * of its path, and keeps the columns that meet the threshold for a match.
 
     *
     * @param seq  The sequence to search for the motif.
@@ -193,9 +175,8 @@ std::vector<Interval>  findMotifIntervals(std::string &seq, std::string& motif, 
     * @param mismatchPenalty The penalty for a mismatch.
     * @param gapPenalty The penalty for a gap.
     * @param motif_id The ID of the motif.
-    * @param lcp_length The length of the longest common prefix between the sequence and the motif.
-    * @param scoring_matrix The scoring matrix for the sequence and motif.
-    * @param matrix_pointers The backtracking pointers for the scoring matrix.
+    * @param previous_row Buffer for one row of the matrix, reused for all motifs of the sequence.
+    * @param current_row Buffer for one row of the matrix, reused for all motifs of the sequence.
     * @return A vector of intervals that meet the threshold for a match.
     */
 
@@ -209,14 +190,13 @@ std::vector<Interval>  findMotifIntervals(std::string &seq, std::string& motif, 
     std::transform(seq.begin(), seq.end(), seq.begin(), ::toupper);
     std::transform(motif.begin(), motif.end(), motif.begin(), ::toupper);
 
-    auto [matrix_s, matrix_p] = SWA(motif, seq, matchScore, mismatchPenalty, gapPenalty, lcp_length, scoring_matrix, matrix_pointers);
+    motifSmithWatermanLastRow(motif, seq, matchScore, mismatchPenalty, gapPenalty, previous_row, current_row);
+    // after the last swap the last row of the matrix is in previous_row
+    const MotifDpRow& last_row = previous_row;
 
     std::vector<Interval> intervals;
     intervals.reserve(seq.size());
-    uint32_t rows = motif.size()+1;
-    uint32_t cols = seq.size()+1;
-    std::vector<int32_t> lastRow(cols);
-    std::copy(matrix_s.begin() + (rows - 1) * cols, matrix_s.end(), lastRow.begin());
+    const uint32_t cols = seq.size()+1;
     
     allowError = motifSize <= 2 ? 1 : allowError;
     
@@ -225,31 +205,30 @@ std::vector<Interval>  findMotifIntervals(std::string &seq, std::string& motif, 
         allowError = 0.5;
     }
     auto threshold = std::ceil(allowError * motif.size() * matchScore);
-    for (uint32_t i = 0; i < lastRow.size(); i++) {
-        int32_t & score = lastRow[i];
-        int32_t idx = i;
-        intervals.push_back({static_cast<uint32_t>(idx), static_cast<uint32_t>(idx), motif_id,0}); 
-        if (idx == 0 && score !=0 ) { 
+    for (uint32_t i = 0; i < cols; i++) {
+        intervals.push_back({i, i, motif_id, 0});
+        // the column 0 is never a match (back_track did not walk from there)
+        if (i == 0) {
             continue;
         }
-        
-        auto [tempInterval, isMatch,best_score] = back_track(matrix_s, matrix_p, i,rows,cols, threshold);
-        if (!isMatch ) {
+        // back_track called it a match if a cell on the path (without the last one in the first row or column, which is 0)
+        // reached the threshold, that is the same as the highest score on the path reaching it
+        const int32_t best_score = last_row.path_best[i];
+        if (!(best_score >= threshold)) {
             continue;
         }
         Interval& interval = intervals.back();
-        interval = tempInterval;
+        interval.start = last_row.path_start[i];
+        interval.end = i;
         interval.motif_id = motif_id;
         interval.score = best_score;
     }
-    // Print debug output showing all found motif intervals before returning them
 
-
-    return std::cref(intervals);
+    return intervals;
 }
 
 
-std::vector<Interval> TandemTwister::findBestPath(std::string &seq, std::vector<std::string> &motifs, uint16_t matchScore, int16_t mismatchPenalty, int16_t gapPenalty,const std::vector<uint16_t> &lcp ) {
+std::vector<Interval> TandemTwister::findBestPath(std::string &seq, std::vector<std::string> &motifs, uint16_t matchScore, int16_t mismatchPenalty, int16_t gapPenalty, [[maybe_unused]] const std::vector<uint16_t> &lcp ) {
     
     /**
     * @brief  Find the best path for a sequence.
@@ -264,7 +243,9 @@ std::vector<Interval> TandemTwister::findBestPath(std::string &seq, std::vector<
     * @param matchScore The score for a match.
     * @param mismatchPenalty The penalty for a mismatch.
     * @param gapPenalty The penalty for a gap.
-    * @param nucleotides_occurences A map to store the number of occurrences of each nucleotide in the sequence.
+    * @param lcp The longest common prefix of each motif with the motif before it. it is not used anymore: before, the rows of
+    *            the common prefix were taken over from the matrix of the motif before, now only two rows are kept
+    *            (motifSmithWatermanLastRow), so every motif is computed from the first row. the results are the same
     * @return A vector of intervals that meet the threshold for a match.
     */
 
@@ -279,9 +260,9 @@ std::vector<Interval> TandemTwister::findBestPath(std::string &seq, std::vector<
 
 
 
-    // declare the scoring matrix and matrix pointers
-    std::vector<int32_t> scoring_matrix;
-    std::vector<std::pair<uint32_t, uint32_t>> matrix_pointers;
+    // two rows of the Smith-Waterman matrix, reused for all motifs (the whole matrix is not needed anymore)
+    MotifDpRow previous_row;
+    MotifDpRow current_row;
     std::sort(motifs.begin(), motifs.end());
 
 
@@ -304,7 +285,7 @@ std::vector<Interval> TandemTwister::findBestPath(std::string &seq, std::vector<
         int32_t threshold = std::ceil(allowError * motifs[i].size() * matchScore);
         thresholds.push_back(threshold);
 
-        std::vector<Interval> intervals = findMotifIntervals(seq, motifs[i], allowError, matchScore, mismatchPenalty, gapPenalty, i, lcp[i], scoring_matrix, matrix_pointers);
+        std::vector<Interval> intervals = findMotifIntervals(seq, motifs[i], allowError, matchScore, mismatchPenalty, gapPenalty, i, previous_row, current_row);
 
         allIntervals.push_back(intervals); 
     }
