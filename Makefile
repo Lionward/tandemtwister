@@ -3,7 +3,7 @@ help:
 	@echo "Available targets:" 
 	@echo "  make			 - Build the TandemTwist binary"
 	@echo "  make clean		 - Remove generated files"
-	@echo "  make test		 - Run tests (if applicable)"
+	@echo "  make test		 - Genotype the example regions in test/"
 
 # abPOA headers are in src/include/abpoa/ (the bioconda package of abpoa only has the library: conda install -c bioconda abpoa)
 ABPOA_INC := src/include/abpoa
@@ -84,7 +84,10 @@ install: tandemtwister
 .PHONY: test
 
 test : tandemtwister
-	@echo "Running tests"
-	@bash test/run_tests.sh ./tandemtwister
+	@echo "Genotyping the example regions"
+	@./tandemtwister germline -b test/example.bam -r test/ref_test.fa -m test/example_tr_regions.bed -o test/test_sample -sn test -rt CCS -s 0
+	@test "$$(gzip -dc test/test_sample.vcf.gz | grep -vc '^#')" -eq "$$(grep -c . test/example_tr_regions.bed)" || { echo "Test failed: regions are missing in test/test_sample.vcf.gz"; exit 1; }
+	@copies="$$(gzip -dc test/test_sample.vcf.gz | grep -v '^#' | head -3 | cut -f10 | cut -d: -f2 | xargs)"; test "$$copies" = "4,5 2,2 4,3" || { echo "Test failed: the first three regions have the copy numbers $$copies, not 4,5 2,2 4,3"; exit 1; }
+	@echo "Test passed, the result is in test/test_sample.vcf.gz"
 
 -include $(DEPS)

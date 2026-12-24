@@ -179,7 +179,7 @@ Run `tandemtwister` from an activated environment using the command-first interf
       <li><code>-r, --ref</code> &nbsp; Path to the input reference file (e.g., .fa/.fna).</li>
       <li><code>-m, --motif_file</code> &nbsp; Path to the file containing reference coordinates and motif sequence (BED/TSV/CSV).</li>
       <li><code>-o, --output_file</code> &nbsp; Output file containing region, motif, hap1 and hap2 copy numbers.</li>
-      <li><code>-s, --sex</code> &nbsp; Sample sex (0 = female, 1 = male).</li>
+      <li><code>-s, --sex</code> &nbsp; Sample sex (0 = female, 1 = male). Males get one allele on chrX and chrY, but two in the pseudoautosomal regions at the chromosome ends (known for GRCh37, GRCh38 and T2T-CHM13).</li>
       <li><code>-sn, --sample</code> &nbsp; Name of the sample.</li>
       <li><code>-rt, --reads_type</code> &nbsp; Type of reads (Default: CCS).</li>
       <li><code>-bt, --bam_type</code> &nbsp; Type of BAM file (e.g., reads or assembly).</li>
@@ -369,7 +369,7 @@ chr1    60637   chr1:60636-60665        ATTGTAAAGTCAAACAATTATAAGTCAAAC  ATTGTAAA
 
 ## Test data
 
-The test data is available in the test_data folder. The test data is in the form of a bam file, a reference file, and a motif file. The motif file is in the form of a bed file. The test data can be used to test the TandemTwister tool.
+The test data is available in the test folder. The test data is in the form of a bam file, a reference file, and a motif file. The motif file is in the form of a bed file. The test data can be used to test the TandemTwister tool.
 
 Run the following command to test the tool:
 

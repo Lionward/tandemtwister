@@ -691,32 +691,29 @@ std::tuple<uint32_t, uint32_t, uint32_t> TandemTwister::findMedianCopyNumber(con
 
 
 
-void TandemTwister::cluster_by_features(const std::string& chr, 
+void TandemTwister::cluster_by_features(bool one_copy, 
                                         std::vector<std::tuple<std::string, std::vector<Interval>, uint8_t>>& reads_intervals, 
                                         std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> & clusters, 
                                         std::vector<std::pair<std::string, std::vector<Interval>>>& noise_cluster, 
                                         arma::mat &region_features, 
                                         uint16_t motif_size,
-                                        bool &haplody,
                                         const arma::mat &extra_features) {
     /**
      * Cluster reads by features (e.g. cn , motif occurences , length, purity, score)
-     * @param chr: The chromosome
+     * @param one_copy: The sample has only one copy of the region (chrX and chrY of a male)
      * @param reads_intervals: The reads intervals
      * @param clusters: The clusters
      * @param noise_cluster: The noise cluster
      * @param region_features: The region features
      * @param motif_size: The size of the motif
-     * @param haplody: The haplody flag
      * @param extra_features: The extra columns for the clustering (the phase of the local phasing), can be empty
      */
 
     cluster_reads(region_features, reads_intervals, clusters, noise_cluster, motif_size, extra_features);
 
-    // chrX and chrY of a male have only one germline allele: the cluster with the most reads. the second cluster is emptied here and
+    // chrX and chrY of a male have only one germline allele (except at their ends): the cluster with the most reads. the second cluster is emptied here and
     // becomes a copy of the first one later. in the somatic mode the other clusters are the mosaic alleles, so they are kept
-    if (this->sample_sex == 1 && isChrXorY(chr) && !this->somatic) {
-        haplody = true;
+    if (one_copy && !this->somatic) {
         if (clusters.size() >= 2 && !clusters[0].empty() && clusters[0].size() == clusters[1].size()) {
             // the same number of reads: take the allele with more copies
             auto total_copies = [](const auto& cluster) {
@@ -1483,7 +1480,7 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
 
     spdlog::info("Number of reads in region {}: {}", region, reads_intervals.size());
     bam_destroy1(reads);
-    bool haplody = false;
+    const bool one_copy = hasOneCopy(chr, static_cast<int64_t>(start_pos), static_cast<int64_t>(end_pos), faidx_seq_len(fai, chr.c_str()));
 
 
     // this parameter is controlled by -minR  parameters which is the minimum number of reads in the region for the region to be processed
@@ -1593,7 +1590,7 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
         else {
             spdlog::debug("Clustering by features as no haplotypes tags were found in the region.");
             clusters.clear();
-            cluster_by_features(chr, reads_intervals, clusters, noise_cluster, region_features, motif_size, haplody, extra_features);
+            cluster_by_features(one_copy, reads_intervals, clusters, noise_cluster, region_features, motif_size, extra_features);
         }
 
         // somatic mode: one haplotype can have more than one allele (subclones), so the reads of each haplotype are clustered
@@ -1638,7 +1635,7 @@ regionResult TandemTwister::processLongReads(samFile* &fp, hts_itr_t* &iter,cons
 
     else{
         spdlog::debug("Clustering by features (input bam is not tagged).");
-        cluster_by_features(chr, reads_intervals, clusters, noise_cluster, region_features, motif_size, haplody, extra_features);
+        cluster_by_features(one_copy, reads_intervals, clusters, noise_cluster, region_features, motif_size, extra_features);
     }
 
     // the code below always needs two clusters (the second one can be empty)

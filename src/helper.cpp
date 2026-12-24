@@ -142,6 +142,29 @@ bool TandemTwister::isChrXorY(const std::string& chr) {
     return "chrX" == chr || "chrY" == chr;
 }
 
+bool TandemTwister::hasOneCopy(const std::string& chr, int64_t start, int64_t end, int64_t chr_length) {
+    /**
+     * Has the sample only one copy of this region?
+     * @param chr_length: The length of the chromosome, it tells which reference is used
+     * @return: true for chrX and chrY of a male, but not for their ends (pseudoautosomal regions): these are on both chromosomes, so there are two copies
+     */
+    if (this->sample_sex != 1 || !isChrXorY(chr)) {
+        return false;
+    }
+    int64_t first_end = 0;     // end of the first region
+    int64_t second_start = 0;  // start of the second one
+    switch (chr_length) {
+        case 156040895: first_end = 2781479; second_start = 155701382; break; // GRCh38 chrX
+        case 57227415: first_end = 2781479; second_start = 56887902; break;   // GRCh38 chrY
+        case 155270560: first_end = 2699520; second_start = 154931043; break; // GRCh37 chrX
+        case 59373566: first_end = 2649520; second_start = 59034049; break;   // GRCh37 chrY
+        case 154259566: first_end = 2394410; second_start = 153925834; break; // T2T-CHM13 chrX
+        case 62460029: first_end = 2458320; second_start = 62122809; break;   // T2T-CHM13 chrY
+        default: return true; // another reference: the borders are not known
+    }
+    return start >= first_end && end <= second_start;
+}
+
 
 void TandemTwister::open_bam_file(const std::string& bam_file, samFile*& fp, bam_hdr_t*& h, hts_idx_t*& idx) {
     /**

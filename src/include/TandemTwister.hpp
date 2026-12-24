@@ -306,7 +306,7 @@ public:
     uint16_t quality_score = 10;
     uint32_t max_reads = 200; // the maximal number of reads per region, randomly selected (0 = all reads, the default for somatic)
     std::string analysis_type = "";
-    std::string version = "v0.4.1";
+    std::string version = "v0.4.2";
     std::string commandline ="";
     uint16_t verbose = 0;
     std::vector<float> motif_match_ratio = {0,1.,1.,1,0.55,0.5,0.65,0.55,0.625,0.65,0.5};
@@ -349,6 +349,7 @@ public:
         // command line arguments functions
         void through_error(std::unordered_map<std::string, std::string>& args, const std::string& error_message);
         bool isChrXorY(const std::string& chr);
+        bool hasOneCopy(const std::string& chr, int64_t start, int64_t end, int64_t chr_length);
         bool openFile(const std::string& filename);
         std::tuple<std::string, std::string, std::string> parse_region(const std::vector<std::tuple<std::string,std::vector<std::string>>>& chunk ,size_t j);
         
@@ -395,13 +396,12 @@ public:
         std::vector<vcfRecordInfoReads> process_chunk_reads(size_t start_dict, size_t end_dict, samFile* fp, bam_hdr_t* h, 
                                                                                                                            hts_idx_t* idx, faidx_t* fai,std::string & cut_reads_fasta);
         
-        void cluster_by_features(const std::string& chr, 
+        void cluster_by_features(bool one_copy, 
                                         std::vector<std::tuple<std::string, std::vector<Interval>, uint8_t>>& reads_intervals, 
                                         std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>>  & clusters, 
                                         std::vector<std::pair<std::string, std::vector<Interval>>>& noise_cluster, 
                                         arma::mat &region_features, 
                                         uint16_t motif_size,
-                                        bool &haplody,
                                         const arma::mat &extra_features = arma::mat());
         // Motif genotyper functions
         std::vector<Interval> findBestPath(std::string &seq, std::vector<std::string> &motifs, 
