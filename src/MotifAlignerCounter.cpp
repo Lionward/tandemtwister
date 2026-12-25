@@ -27,7 +27,7 @@ void motifSmithWatermanLastRow(const std::string& motif, const std::string& seq,
      */
     // before, the whole matrix was filled with a pointer (pair of uint32) in every cell and then, for every column of
     // the last row, back_track followed the pointers up to the first row to get the start and the best score of the path.
-    // that walk was done for every position of every read and every motif (3.5 million calls on chr20 of HG002) and
+    // that walk was done for every position of every read and every motif (millions of calls for a large catalog) and
     // jumped all over the memory. here I carry the result of this walk forward instead: a cell takes the start and the
     // best score of the cell its pointer points to, so the last row already has everything and the pointers are not needed.
     // the pointer choice is the same as before (up first, then diagonal, then left, and diagonal if the score is clamped

@@ -37,6 +37,7 @@
   - [Germline & Somatic Analysis Options](#germline--somatic-analysis-options)
   - [Help](#help)
   - [Example](#example)
+- [Homopolymer Genotyping](#homopolymer-genotyping)
 - [VCF INFO and FORMAT Field Descriptions](#vcf-info-and-format-field-descriptions)
 - [Example Output](#example-output)
 - [Test data](#test-data)
@@ -63,6 +64,8 @@
 3. Consensus Alleles for Noisy Reads: for CLR and ONT reads, TandemTwister builds each allele with abPOA from all reads of the haplotype cluster instead of using a single read, so the sequencing errors of single reads don't end up in the reported alleles.
 
 4. Speed and Scalability: Optimized for efficiency, TandemTwister supports multi-processing and can complete genotyping analyses for approximately 1.2 Mio regions in under 20 minutes using 32 threads. The loci are processed in blocks of neighbouring loci whose reads are read in one sorted pass, so a read that covers several loci is decompressed only once.
+
+5. Homopolymer Model: homopolymers (1 bp repeats) are genotyped with a read length model that TandemTwister learns from each sample itself, so the frequent ±1 bp length errors of ONT and CLR reads don't end up in the genotypes. No training and no model file are needed (see <a href="#homopolymer-genotyping">Homopolymer Genotyping</a>).
 ## Visualization Tool: ProleTRact
 
 TandemTwister comes with a companion visualization tool, [**ProleTRact**](https://github.com/Lionward/ProleTRact), which enables interactive exploration and visualization of genotyped tandem repeats. After running TandemTwister, you can use PRoleTRact to visulize the regions you're analyzing.  
@@ -243,7 +246,10 @@ Run `tandemtwister` from an activated environment using the command-first interf
   <li><code>-lp, --local_phasing</code>: Phase the reads of each region with the heterozygous SNVs in the flanks of the tandem repeat and use the phase of each read as one more feature for the clustering. Stutter reads of the long reads come from both haplotypes and a real second allele only from one, so the clustering can tell them apart also without HP tags. Only used when the reads are clustered by their features (not with <code>-btg 1</code> in regions with HP tags). Regions with less than 2 SNVs in the flanks are clustered as before. Switch it off with <code>-lp false</code> (Default: true for <code>germline</code> with CLR/ONT reads and with CCS reads without <code>-btg 1</code>, false for CCS reads with <code>-btg 1</code> and for the <code>somatic</code> mode)</li>
   <li><code>-lpw, --local_phasing_window</code>: Size of each flank for the local phasing in bp (Default: 20000 for CCS, 10000 for CLR/ONT)</li>
   <li><code>-lpwt, --local_phasing_weight</code>: Weight of the phase in the clustering, the other features are standardized (Default: 4.0)</li>
+  <li><code>-hpm, --homopolymer_model</code>: Genotype homopolymers (1 bp motifs) with a read length model that is learned from the sample itself, instead of the consensus of the reads (see <a href="#homopolymer-genotyping">Homopolymer Genotyping</a>). Switch it off with <code>-hpm false</code> (Default: true for <code>germline</code> with CLR/ONT reads, false otherwise)</li>
 </ul>
+
+<p><strong>Homopolymers (<code>-hpm</code>):</strong> 1 bp repeats are genotyped with their own model, see <a href="#homopolymer-genotyping">Homopolymer Genotyping</a>.</p>
 
 <p><strong>How abPOA is used (CLR/ONT):</strong> all cut reads of a region are first assembled with abPOA into up to two consensus sequences. Each read is aligned to the closest consensus and the read features for the clustering (length, copy number, purity, score, motif occurrences) are taken from this alignment. After the clustering, each cluster is assembled again with abPOA only from its own reads, and this consensus is the reported allele (sequence, copy number and motif path). With phased reads (<code>-btg 1</code>) the clusters come from the HP tags, so the first consensus of all reads is skipped and only the consensus of each cluster is built (faster, same genotypes).</p>
 
@@ -278,6 +284,44 @@ tandemtwister germline \
 </code></pre>
 
 
+## Homopolymer Genotyping
+
+Long reads, above all ONT and CLR, get the length of a homopolymer (a run of one base, e.g. `AAAAAAAAAAAAAAA`) wrong very often, mostly by 1 bp and more often too short than too long. The consensus of the reads of a haplotype is then often 1 bp off as well, and the two haplotypes of a homozygous locus get different lengths. Since v0.5.0 TandemTwister genotypes homopolymers with a model of these length errors.
+
+### How to activate it
+
+- **ONT and CLR reads, germline mode: nothing to do.** The model is on by default (`-hpm true`).
+- **The reads need a phase**, and TandemTwister finds it on its own in one of two ways:
+  - with a haplotagged BAM/CRAM (HP and PS tags, e.g. from WhatsHap or LongPhase) run with `-btg 1`. This gives the best results;
+  - without HP tags the phase comes from the SNVs in the flanks of each homopolymer (`-lp`, on by default for ONT and CLR). Don't switch `-lp` off when you use the model without `-btg 1`.
+- **Genotype many loci in one run.** The model is learned from all homopolymer loci of the run together. With less than 200 homopolymer loci (e.g. one small region) it can't be learned reliably and a generic profile is used instead. A genome-wide catalog has thousands of homopolymers; if you split a large catalog into jobs, keep the homopolymers of a sample in one job, or split by chromosome rather than into small pieces.
+- **CCS (HiFi) reads:** the model is off by default because it is not tested with them yet. Switch it on with `-hpm true`.
+- **Switch it off** with `-hpm false`; homopolymers are then genotyped like all other repeats (as in v0.4.4).
+- The somatic mode never uses it.
+
+Example (ONT, haplotagged BAM, the model is on by default):
+
+```bash
+tandemtwister germline -b sample.haplotagged.bam -r GRCh38.fa -m catalog.bed -o sample -s 0 -sn sample -rt ONT -btg 1 -t 16
+```
+
+Homopolymers genotyped with the model have the INFO field `HPM` in the VCF. All other repeats are genotyped exactly as before.
+
+### How it works
+
+1. **One number per read.** For each read the length change of the homopolymer against the reference is measured between two anchors, 5 bp outside the run on each side: (read bases between the anchors) − (reference bases between the anchors). Every insertion and deletion between the anchors counts, also the 1 bp ones, and it doesn't matter where the aligner put them. For each read the lowest base quality in the run and its haplotype (HP tag or flank SNV phase) are kept too.
+2. **Error profile.** The probability that a read of an allele is 0, ±1, ±2, ... bp off. It depends on the length of the run in the reference and on the base quality of the read, and it is not symmetric, so it can learn the deletion bias of ONT.
+3. **Genotype likelihood.** For each possible pair of allele lengths (−12 to +12 bp around the reference), the reads of one haplotype come from one allele and the reads of the other haplotype from the other allele; unphased reads can come from either one. A prior gives the share of each allele length and of heterozygous loci.
+4. **Learned from the sample itself.** The error profile, the share of each allele length and the share of heterozygous loci are not set by hand and not trained beforehand: after all loci of the run are done, TandemTwister learns them from the reads of all homopolymer loci together with expectation-maximization (8 rounds, a few seconds). A new chemistry or basecaller needs no new model.
+5. **Call.** Each homopolymer gets the genotype with the highest posterior. The alleles are the reference with the length change. On chrX and chrY of male samples (`-s 1`, outside the pseudoautosomal regions) only one allele is called.
+
+### Limits
+
+- At some loci all reads are 1 bp off in the same direction, on both strands. The reads can't tell this apart from a real 1 bp allele, so some homopolymers with the reference length are still called 1 bp off. Homopolymer genotypes from long reads remain less reliable than those of other repeats.
+- `HPM` ranks the calls (higher is more often right), but it is not a calibrated probability: it is too high.
+- Without any phase (no HP tags and no SNVs in the flanks) the model calls too many heterozygous homopolymers.
+- Tested with ONT reads only.
+
 ## VCF INFO and FORMAT Field Descriptions
 
 `QUAL` is **not** a Phred score. It is a coverage value between 0 and 1: the number of used reads / 20, at most 1. `FILTER` is `LOWQUAL` if less than 8 reads support the alleles. `DP`, `CN`, `MI` and `SP` have the same allele order; a locus with only one allele has one value in `DP`, `MI` and `SP`.
@@ -305,6 +349,11 @@ tandemtwister germline \
       <td><code>CN_ref</code></td>
       <td>INFO</td>
       <td>Number of repeat units (copy number) for the tandem repeat region in the reference sequence.</td>
+    </tr>
+    <tr>
+      <td><code>HPM</code></td>
+      <td>INFO</td>
+      <td>Only for homopolymers genotyped with <code>-hpm</code>: the posterior of the genotype under the homopolymer model. Higher values are more often right, but it is not a calibrated probability (it is too high).</td>
     </tr>
     <tr>
       <td><code>NOT_SPANNING</code></td>

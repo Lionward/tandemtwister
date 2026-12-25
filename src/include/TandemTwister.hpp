@@ -76,6 +76,13 @@ struct ReadSnvObservations {
     std::vector<std::pair<uint32_t, uint8_t>> mismatches = {};
 };
 
+// one read of a homopolymer locus for the homopolymer model (-hpm, HomopolymerModel.cpp)
+struct HomopolymerRead {
+    int16_t change = 0;        // read bases - reference bases between the two anchors in the flanks
+    uint8_t min_quality = 0;   // the lowest base quality of the read in the run
+    uint8_t haplotype = 0;     // 1 or 2 (HP tag or local SNV phase), 0 if the read is not phased
+};
+
 struct regionResult {
     std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> clusters = {};
     std::vector<std::pair<std::string, std::vector<Interval>>>  noise_cluster = {};
@@ -93,6 +100,8 @@ struct regionResult {
     bool second_allele_is_copy = false;
     // reads that are cut off inside the repeat: they are not used, but there may be an allele that is longer than the reads
     uint32_t n_not_spanning = 0;
+    // homopolymer model (-hpm): the haplotype of each read (read name -> 1 or 2), from the HP tag or the local SNV phase
+    std::unordered_map<std::string, uint8_t> read_haplotype = {};
     regionResult(
         std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> clusters,
         std::vector<std::pair<std::string, std::vector<Interval>>> noise_cluster,
@@ -157,6 +166,14 @@ struct vcfRecordInfoReads {
     std::vector<MethylationStats> alleles_methylation = {};
     bool second_allele_is_copy = false; // see regionResult
     uint32_t n_not_spanning = 0;        // see regionResult
+    // homopolymer model (-hpm): the reads of the locus, the length of the run in the reference, its base and if the sample has
+    // only one copy of the locus. the genotype is set after all loci are done (genotypeHomopolymers)
+    std::vector<HomopolymerRead> homopolymer_reads = {};
+    uint32_t homopolymer_length = 0;
+    char homopolymer_base = 'N';
+    bool one_copy = false;
+    // posterior of the genotype of the homopolymer model, negative if the model was not used
+    float homopolymer_posterior = -1.0f;
     vcfRecordInfoReads(const std::string &region,
                 const std::vector<std::string> &motifs,
                 const std::vector<std::vector<uint16_t>> &motif_occurrences_alleles,
@@ -290,6 +307,7 @@ public:
     bool local_phasing = false; // if 1 then the reads are phased with the SNVs in the flanks and the phase is used for the clustering (-lp)
     uint32_t local_phasing_window = 10000; // the size of each flank for the local phasing in bp (-lpw)
     float local_phasing_weight = 4.0; // the weight of the phase column in the clustering (-lpwt)
+    bool homopolymer_model = false; // if 1 then the alleles of 1 bp motifs come from the homopolymer model and not from the consensus (-hpm)
     uint16_t  tanCon = 2; // the number of consecutive intervals to be considered a tandem run "2*motif_size"
     std::ofstream outfile;
     std::ofstream outfile_cutReads;
@@ -306,7 +324,7 @@ public:
     uint16_t quality_score = 10;
     uint32_t max_reads = 200; // the maximal number of reads per region, randomly selected (0 = all reads, the default for somatic)
     std::string analysis_type = "";
-    std::string version = "v0.4.4";
+    std::string version = "v0.5.0";
     std::string commandline ="";
     uint16_t verbose = 0;
     std::vector<float> motif_match_ratio = {0,1.,1.,1,0.55,0.5,0.65,0.55,0.625,0.65,0.5};
@@ -436,6 +454,11 @@ public:
         void collectFlankMismatches(bam1_t* read, const std::string& window_ref, uint32_t window_start,
                                     uint32_t tr_start, uint32_t tr_end, ReadSnvObservations& observations);
         std::vector<double> localPhaseScores(const std::vector<ReadSnvObservations>& observations, const std::string& region);
+
+        // homopolymer model (HomopolymerModel.cpp)
+        bool homopolymerObservation(const bam1_t* read, int64_t run_start, int64_t run_end, HomopolymerRead& observation);
+        void genotypeHomopolymers(std::vector<vcfRecordInfoReads>& records);
+        std::string applyHomopolymerChange(const std::string& reference_seq, char base, int32_t change);
 
         // phasing functions 
         std::tuple<std::vector<std::vector<uint32_t>>, std::vector<uint32_t>> runDBSCAN(const arma::mat &features_matrix_stdandarized,float eps, uint16_t minPts);

@@ -54,7 +54,7 @@ endif
 .PHONY: default clean install
 
 # Source files
-SRCS := src/assemblyInput.cpp src/LongReadInput.cpp src/parseCommandLine.cpp src/ConsensusAligner.cpp src/ReadHaplotyper.cpp src/MotifAlignerCounter.cpp src/helper.cpp src/TandemTwisterConstructor.cpp src/creatVcfOutput.cpp src/AbpoaWrapper.cpp src/LocalPhasing.cpp src/Methylation.cpp src/main.cpp 
+SRCS := src/assemblyInput.cpp src/LongReadInput.cpp src/parseCommandLine.cpp src/ConsensusAligner.cpp src/ReadHaplotyper.cpp src/MotifAlignerCounter.cpp src/helper.cpp src/TandemTwisterConstructor.cpp src/creatVcfOutput.cpp src/AbpoaWrapper.cpp src/LocalPhasing.cpp src/HomopolymerModel.cpp src/Methylation.cpp src/main.cpp 
 
 # Object files
 OBJS := $(SRCS:.cpp=.o)

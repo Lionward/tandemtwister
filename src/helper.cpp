@@ -205,8 +205,8 @@ void TandemTwister::open_bam_file(const std::string& bam_file, samFile*& fp, bam
     }
 
     // for CRAM I let htslib decode only the fields I use, which has to be set before the header is read.
-    // by default htslib decodes every field and rebuilds the MD and NM tags of each read, which I never read;
-    // on the chr20 CRAM of the benchmark that is ~9 s of decoding per pass instead of ~3.6 s.
+    // by default htslib decodes every field and rebuilds the MD and NM tags of each read, which I never read,
+    // so decoding only the fields I use is much faster.
     // BAM stores the fields as they are, so there is nothing to skip and I leave it alone.
     if (hts_get_format(fp)->format == cram) {
         set_cram_decode_fields(fp);

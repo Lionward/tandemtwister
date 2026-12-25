@@ -241,8 +241,8 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
         // abPOA is on by default for CLR and ONT reads (it is not used for CCS reads also if it is set)
         this->use_abpoa = getArg<bool>(args, "-abpoa", "--use_abpoa", (reads_type == "CLR" || reads_type == "ONT"));
         // local phasing with the SNVs in the flanks, the phase is one extra column for the clustering (LocalPhasing.cpp)
-        // on by default for ONT and CLR in the germline mode: on chr20 of HG002 (ONT) it removed most of the stutter alleles of the STRs
-        // (82.7% -> 89.0% exact) without HP tags. for CCS it is on when the bam has no HP tags (-btg 0): there it removes most of the
+        // on by default for ONT and CLR in the germline mode: without HP tags it removes most of the stutter alleles of the STRs.
+        // for CCS it is on when the bam has no HP tags (-btg 0): there it removes most of the
         // false second alleles, and with HP tags it changes nothing but takes time. the somatic mode is not tested with it yet, so there it stays off
         const bool is_ccs = reads_type != "CLR" && reads_type != "ONT";
         this->local_phasing = getArg<bool>(args, "-lp", "--local_phasing", (this->analysis_type == "germline" && (!is_ccs || !this->bamIsTagged)));
@@ -250,6 +250,14 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
         this->local_phasing_weight = getArg<float>(args, "-lpwt", "--local_phasing_weight", 4.0);
         if (this->local_phasing_weight < 0) {
             through_error(args,"Error: the weight of the local phasing should be positive");
+        }
+        // homopolymer model: the alleles of 1 bp motifs come from the length change of each read and an error profile that is
+        // learned from the sample itself (HomopolymerModel.cpp), not from the consensus. on by default for ONT and CLR in the
+        // germline mode, where the reads get the length of homopolymers wrong most often. it needs phased reads (-btg 1 or -lp).
+        // I tested it only with ONT reads; the somatic mode can have more than 2 alleles, so there it is not used
+        this->homopolymer_model = getArg<bool>(args, "-hpm", "--homopolymer_model", (this->analysis_type == "germline" && (reads_type == "CLR" || reads_type == "ONT")));
+        if (this->analysis_type != "germline") {
+            this->homopolymer_model = false;
         }
         this->abpoa_max_cons = getArg<int>(args, "-abpoa_cons", "--abpoa_max_cons", 2);
         if (this->abpoa_max_cons < 1) {

@@ -39,6 +39,9 @@ void TandemTwister::createVcfHeader(){
 
     // Add INFO fields to the header
     bcf_hdr_append(this->vcf_header, "##INFO=<ID=TR_type,Number=1,Type=String,Description=\"TR type STR/VNTR\">");
+    if (this->homopolymer_model) {
+        bcf_hdr_append(this->vcf_header, "##INFO=<ID=HPM,Number=1,Type=Float,Description=\"Homopolymer genotyped with the homopolymer model (-hpm): posterior of the genotype under the model. It ranks the calls, but it is too high as a probability of being right\">");
+    }
     bcf_hdr_append(this->vcf_header, "##INFO=<ID=MOTIFS,Number=1,Type=String,Description=\"Tandem repeat motif(s)\">");
     bcf_hdr_append(this->vcf_header, "##INFO=<ID=UNIT_LENGTH_AVG,Number=1,Type=String,Description=\"Average Length of the repeat unit\">");
     bcf_hdr_append(this->vcf_header, "##INFO=<ID=REF_SPAN,Number=1,Type=String,Description=\"Span intervals of the TR on the reference sequence\">");
@@ -210,6 +213,11 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         bcf_update_info_string(this->vcf_header, vcf_record, "TR_type", recordInfo.TR_type.c_str());
         bcf_update_info_string(this->vcf_header, vcf_record, "MOTIFS", motifs.c_str());
         bcf_update_info_string(this->vcf_header, vcf_record, "UNIT_LENGTH_AVG", std::to_string(unit_length).c_str());
+
+        if (recordInfo.homopolymer_posterior >= 0.0f) {
+            const float posterior = std::round(recordInfo.homopolymer_posterior * 1000.0f) / 1000.0f;
+            bcf_update_info_float(this->vcf_header, vcf_record, "HPM", &posterior, 1);
+        }
 
         if (recordInfo.n_not_spanning > 0) {
             const int32_t n_not_spanning = static_cast<int32_t>(recordInfo.n_not_spanning);

@@ -147,8 +147,8 @@ namespace {
 namespace {
     // reads of a block of neighbouring loci, read with one sorted pass over the BAM/CRAM.
     // before, every locus had its own index query (sam_itr_querys), so a long read that covers several loci was decompressed
-    // once for each of them, and every query started reading well before the locus because of the long reads
-    // (on chr20 of HG002 with -btg 1 more than half of the run time was the BAM decompression).
+    // once for each of them, and every query started reading well before the locus because of the long reads,
+    // so the BAM decompression took much of the run time.
     // now one multi-region iterator (sam_itr_regarray) gets all reads of the block in file order, each read only once, and
     // keeps the reads in a window as long as a later locus of the block can still use them.
     // for each locus the window gives exactly the reads that its own query gave before, in the same order (file order),
@@ -1681,6 +1681,7 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
     // the extra column for the clustering by features: the phase of the reads from the SNVs in the flanks (-lp).
     // it is only used when the clusters come from the features and not from HP tags
     arma::mat extra_features(reads_intervals.size(), 0);
+    std::vector<double> read_phase;
     if (this->local_phasing && !read_snv_observations.empty()) {
         std::vector<ReadSnvObservations> observations;
         observations.reserve(reads_intervals.size());
@@ -1688,10 +1689,34 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
             auto it = read_snv_observations.find(std::get<0>(read));
             observations.push_back(it != read_snv_observations.end() ? it->second : ReadSnvObservations{});
         }
-        std::vector<double> read_phase = localPhaseScores(observations, region);
+        read_phase = localPhaseScores(observations, region);
         if (read_phase.size() == reads_intervals.size()) {
             arma::vec phase_column(read_phase);
             extra_features = arma::join_rows(extra_features, phase_column * this->local_phasing_weight);
+        }
+    }
+
+    // homopolymer model (-hpm): the haplotype of each read. with -btg 1 the HP tag (after matching the phase blocks above),
+    // otherwise the phase from the SNVs in the flanks if it is clear (|phase| > 0.5, the same threshold as localPhaseScores
+    // uses for a confident read). the model needs phased reads, without them it calls too many heterozygous loci
+    std::unordered_map<std::string, uint8_t> homopolymer_haplotypes;
+    if (this->homopolymer_model && motif_size == 1) {
+        const bool has_local_phase = (read_phase.size() == reads_intervals.size());
+        for (size_t i = 0; i < reads_intervals.size(); ++i) {
+            uint8_t haplotype = 0;
+            if (this->bamIsTagged) {
+                const uint8_t hp = std::get<2>(reads_intervals[i]);
+                haplotype = (hp == 1 || hp == 2) ? hp : 0;
+            }
+            else if (has_local_phase && read_phase[i] > 0.5) {
+                haplotype = 1;
+            }
+            else if (has_local_phase && read_phase[i] < -0.5) {
+                haplotype = 2;
+            }
+            if (haplotype != 0) {
+                homopolymer_haplotypes[std::get<0>(reads_intervals[i])] = haplotype;
+            }
         }
     }
 
@@ -1891,6 +1916,7 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
 
     if (copy_numbers[0] == 0 && copy_numbers[1] == 0) {
         region_results = regionResult{clusters, noise_cluster, alt_seqs, indices_consensus_read, copy_numbers, cn_occurences_in_cluster, num_reads_covering_TR};
+        region_results.read_haplotype = std::move(homopolymer_haplotypes);
         return region_results;
     }
 
@@ -1937,6 +1963,7 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
 
     region_results.second_allele_is_copy = cluster1_is_copy_of_cluster0;
     region_results.n_not_spanning = n_not_spanning;
+    region_results.read_haplotype = std::move(homopolymer_haplotypes);
 
     // methylation of each cluster, the clusters are final here (also if cluster 1 is a copy of cluster 0)
     if (this->methylation) {
@@ -2154,6 +2181,33 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::ve
             recordInfo.n_not_spanning = region_results.n_not_spanning;
         }
 
+        // homopolymer model (-hpm): one observation of each read (its length change between anchors in the flanks), the
+        // genotype is set after all loci of the run are done, because the model is learned from all homopolymers together
+        if (this->homopolymer_model && motif_size == 1 && motifs.size() == 1) {
+            const int64_t run_start = std::stoll(start);
+            const int64_t run_end = std::stoll(end);
+            recordInfo.homopolymer_length = static_cast<uint32_t>(std::max<int64_t>(run_end - run_start, 0));
+            recordInfo.homopolymer_base = static_cast<char>(std::toupper(static_cast<unsigned char>(motifs[0][0])));
+            recordInfo.one_copy = hasOneCopy(chr, run_start, run_end, faidx_seq_len(fai, chr.c_str()));
+            for (const bam1_t* locus_read : locus_reads) {
+                if ((locus_read->core.flag & (BAM_FSECONDARY | BAM_FSUPPLEMENTARY | BAM_FDUP | BAM_FQCFAIL)) != 0) {
+                    continue;
+                }
+                if (static_cast<int>(locus_read->core.qual) < this->quality_score) {
+                    continue;
+                }
+                HomopolymerRead observation;
+                if (!homopolymerObservation(locus_read, run_start, run_end, observation)) {
+                    continue;
+                }
+                auto haplotype = region_results.read_haplotype.find(bam_get_qname(locus_read));
+                if (haplotype != region_results.read_haplotype.end()) {
+                    observation.haplotype = haplotype->second;
+                }
+                recordInfo.homopolymer_reads.push_back(observation);
+            }
+        }
+
         // add the recordInfo to the chunk genotype records
         chunk_genotype_records.push_back(recordInfo);
         // clear the tandem runs positions
@@ -2302,6 +2356,11 @@ void TandemTwister::processRegionsForLongReadsInput() {
     if (this->verbose >= 2 && peak_rss > 0) {
         spdlog::info("Peak memory usage during processing - VM: {:.2f} GB, RSS: {:.2f} GB", 
                      peak_vm / (1024 * 1024), peak_rss / (1024 * 1024));
+    }
+
+    // homopolymer model (-hpm): learned from all homopolymer loci of the run together, then their alleles are set
+    if (this->homopolymer_model) {
+        genotypeHomopolymers(all_genotype_records);
     }
 
     // the name comes from the output file and the process id, so runs in the same folder can't overwrite each other
