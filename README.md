@@ -122,7 +122,7 @@ Please ensure that you have these tools installed and available in your PATH bef
 > **Note:**  
 > Before building TandemTwister, please ensure all required tools are installed and available in your`PATH`.
 ```bash
-mamba install -c conda-forge libdeflate=1.21
+mamba install -c conda-forge libdeflate=1.22
 mamba install bioconda::htslib=1.22.1
 mamba install -c conda-forge armadillo
 mamba install make=4.4.1
