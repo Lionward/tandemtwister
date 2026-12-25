@@ -95,8 +95,8 @@ const std::vector<OptionInfo> kAllOptions = {
     {{"-roz", "--removeOutliersZscore"}, "Remove outliers before phasing (default: false)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-abpoa", "--use_abpoa"}, "Build the alleles with abPOA, only for CLR/ONT (default: true for CLR/ONT)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-abpoa_cons", "--abpoa_max_cons"}, "Number of abPOA consensus sequences per region, 1 or 2 (default: 2)", "Clustering", false, true, {"germline", "somatic"}},
-    {{"-lp", "--local_phasing"}, "Phase the reads with the SNVs in the flanks of the TR and use the phase for the clustering (default: true for germline CLR/ONT, false otherwise)", "Clustering", false, true, {"germline", "somatic"}},
-    {{"-lpw", "--local_phasing_window"}, "Size of each flank for the local phasing in bp (default: 10000)", "Clustering", false, true, {"germline", "somatic"}},
+    {{"-lp", "--local_phasing"}, "Phase the reads with the SNVs in the flanks of the TR and use the phase for the clustering (default: true for germline CLR/ONT and for germline CCS without -btg 1, false otherwise)", "Clustering", false, true, {"germline", "somatic"}},
+    {{"-lpw", "--local_phasing_window"}, "Size of each flank for the local phasing in bp (default: 20000 for CCS, 10000 for CLR/ONT)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-lpwt", "--local_phasing_weight"}, "Weight of the phase in the clustering (default: 4.0)", "Clustering", false, true, {"germline", "somatic"}},
     
     // General

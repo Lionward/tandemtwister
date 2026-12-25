@@ -8,6 +8,9 @@
 #include <limits>
 #include <array>
 #include <memory>
+#include <map>
+#include <optional>
+#include <string_view>
 
 
 namespace {
@@ -665,6 +668,54 @@ std::vector<std::pair<uint32_t, uint32_t>> TandemTwister::cut_read_in_TR_region(
 
 
 
+
+namespace {
+    std::optional<uint32_t> most_common_read(const std::vector<std::string_view>& sequences) {
+        /**
+         * Find the read that represents an allele: the most common sequence of the most common length.
+         * If two lengths are equally common, the one closer to the median length is used
+         * @param sequences: The sequences of the repeat in the reads of one cluster
+         * @return: The index of the read, nothing if (almost) every read has another length (long expansions)
+         */
+        std::map<size_t, uint32_t> length_counts;
+        std::map<std::string_view, uint32_t> sequence_counts;
+        std::vector<size_t> lengths;
+        for (const auto& sequence : sequences) {
+            ++length_counts[sequence.size()];
+            ++sequence_counts[sequence];
+            lengths.push_back(sequence.size());
+        }
+        if (lengths.empty()) {
+            return std::nullopt;
+        }
+        std::sort(lengths.begin(), lengths.end());
+        const size_t n = lengths.size();
+        const size_t two_medians = lengths[(n - 1) / 2] + lengths[n / 2]; // twice the median, so it stays a whole number
+        auto distance = [&](size_t length) { return 2 * length > two_medians ? 2 * length - two_medians : two_medians - 2 * length; };
+
+        size_t best_length = 0;
+        uint32_t best_count = 0;
+        for (const auto& [length, count] : length_counts) {
+            if (count > best_count || (count == best_count && distance(length) < distance(best_length))) {
+                best_length = length;
+                best_count = count;
+            }
+        }
+        if (best_count < 2 || best_count < 0.1 * n) {
+            return std::nullopt;
+        }
+
+        std::optional<uint32_t> best_read;
+        uint32_t best_sequence_count = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (sequences[i].size() == best_length && sequence_counts[sequences[i]] > best_sequence_count) {
+                best_sequence_count = sequence_counts[sequences[i]];
+                best_read = i;
+            }
+        }
+        return best_read;
+    }
+}
 
 std::tuple<uint32_t, uint32_t, uint32_t> TandemTwister::findMostOccurringCopyNumber(const std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>& cluster) {
     /**
@@ -1809,6 +1860,17 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
             }
             else {
                 std::tie(cn, occurences, index_cn) = findMostOccurringCopyNumber(cluster);
+                // the first read with the most occuring CN can have a sequencing error, so the most common length decides which read is the allele
+                std::vector<std::string_view> cluster_seqs;
+                cluster_seqs.reserve(cluster.size());
+                for (const auto& read : cluster) {
+                    cluster_seqs.push_back(reads_sequences[std::get<0>(read)]);
+                }
+                if (const auto common_read = most_common_read(cluster_seqs)) {
+                    index_cn = *common_read;
+                    cn = static_cast<uint32_t>(std::get<1>(cluster[index_cn]).size());
+                    occurences = static_cast<uint32_t>(std::count_if(cluster.begin(), cluster.end(), [&](const auto& read) { return std::get<1>(read).size() == cn; }));
+                }
                 allele_seq = reads_sequences[std::get<0>(cluster[index_cn])];
             }
             assembly_paths_per_allele.push_back(std::move(assembly_path));

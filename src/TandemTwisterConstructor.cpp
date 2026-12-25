@@ -242,9 +242,11 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
         this->use_abpoa = getArg<bool>(args, "-abpoa", "--use_abpoa", (reads_type == "CLR" || reads_type == "ONT"));
         // local phasing with the SNVs in the flanks, the phase is one extra column for the clustering (LocalPhasing.cpp)
         // on by default for ONT and CLR in the germline mode: on chr20 of HG002 (ONT) it removed most of the stutter alleles of the STRs
-        // (82.7% -> 89.0% exact) without HP tags. CCS and the somatic mode are not tested with it yet, so there it stays off
-        this->local_phasing = getArg<bool>(args, "-lp", "--local_phasing", (this->analysis_type == "germline" && (reads_type == "CLR" || reads_type == "ONT")));
-        this->local_phasing_window = getArg<uint32_t>(args, "-lpw", "--local_phasing_window", 10000);
+        // (82.7% -> 89.0% exact) without HP tags. for CCS it is on when the bam has no HP tags (-btg 0): there it removes most of the
+        // false second alleles, and with HP tags it changes nothing but takes time. the somatic mode is not tested with it yet, so there it stays off
+        const bool is_ccs = reads_type != "CLR" && reads_type != "ONT";
+        this->local_phasing = getArg<bool>(args, "-lp", "--local_phasing", (this->analysis_type == "germline" && (!is_ccs || !this->bamIsTagged)));
+        this->local_phasing_window = getArg<uint32_t>(args, "-lpw", "--local_phasing_window", is_ccs ? 20000 : 10000); // a window longer than the CCS reads doesn't find more SNVs
         this->local_phasing_weight = getArg<float>(args, "-lpwt", "--local_phasing_weight", 4.0);
         if (this->local_phasing_weight < 0) {
             through_error(args,"Error: the weight of the local phasing should be positive");

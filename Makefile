@@ -87,7 +87,7 @@ test : tandemtwister
 	@echo "Genotyping the example regions"
 	@./tandemtwister germline -b test/example.bam -r test/ref_test.fa -m test/example_tr_regions.bed -o test/test_sample -sn test -rt CCS -s 0
 	@test "$$(gzip -dc test/test_sample.vcf.gz | grep -vc '^#')" -eq "$$(grep -c . test/example_tr_regions.bed)" || { echo "Test failed: regions are missing in test/test_sample.vcf.gz"; exit 1; }
-	@copies="$$(gzip -dc test/test_sample.vcf.gz | grep -v '^#' | head -3 | cut -f10 | cut -d: -f2 | xargs)"; test "$$copies" = "4,5 2,2 4,3" || { echo "Test failed: the first three regions have the copy numbers $$copies, not 4,5 2,2 4,3"; exit 1; }
+	@copies="$$(gzip -dc test/test_sample.vcf.gz | grep -v '^#' | head -3 | cut -f10 | cut -d: -f2 | xargs)"; test "$$copies" = "4,4 2,2 4,4" || { echo "Test failed: the first three regions have the copy numbers $$copies, not 4,4 2,2 4,4"; exit 1; }
 	@echo "Test passed, the result is in test/test_sample.vcf.gz"
 
 -include $(DEPS)
