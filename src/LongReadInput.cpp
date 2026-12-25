@@ -2269,7 +2269,7 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::ve
 
 bool TandemTwister::find_mosaic_repeats(std::vector<std::vector<tandemtwister::SomaticHaplotype>>& parts) {
     /**
-     * Test of the somatic mode, after all regions are done because the error model is learned from all of them (see SomaticTest.hpp)
+     * Test of the somatic mode, after all regions are done because the error model is learned from all of them (see SomaticModel.hpp)
      * @param parts: The haplotypes with their read lengths, one vector for each region (moved)
      * @return false if a file could not be read or written
      */

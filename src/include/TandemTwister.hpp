@@ -44,7 +44,7 @@ this code was made available only for reviewing purposes. it is not allowed to b
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include "Methylation.hpp"
 #include "MoleculeTable.hpp"
-#include "SomaticTest.hpp"
+#include "SomaticModel.hpp"
 using namespace std;
 
 struct Interval {
@@ -320,7 +320,7 @@ public:
     bool refineTrRegions = false;
     bool bamIsTagged = true;
     bool manual_reclustering = true;
-    bool somatic = false; // if 1 then each haplotype is tested for mosaicism (SomaticTest.hpp), the genotypes are the same as in the germline mode
+    bool somatic = false; // if 1 then each haplotype is tested for mosaicism (SomaticModel.hpp), the genotypes are the same as in the germline mode
     tandemtwister::SomaticOptions somatic_options;
     std::string error_model_file = "";          // error model of another run (-em), empty = learned from this sample
     std::vector<std::string> background_files;  // somatic tables of other people (-bg)

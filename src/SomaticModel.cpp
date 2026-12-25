@@ -1,4 +1,4 @@
-#include "include/SomaticTest.hpp"
+#include "include/SomaticModel.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
