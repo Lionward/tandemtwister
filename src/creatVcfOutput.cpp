@@ -236,94 +236,47 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         std::string ref_span = formatStringIntervals(recordInfo.motifs_intervals_REF);
         bcf_update_info_string(this->vcf_header,vcf_record, "REF_SPAN", ref_span.c_str());
         std::string CN_ref = std::to_string(recordInfo.ref_CN);
-        if (this->somatic){
-            std::string motif_ids_allesles = "";
-            // only one allele was found: MI, DP and SP are written once, like in the germline mode (before its reads were counted twice)
-            if (recordInfo.second_allele_is_copy) {
-                homozygous = true;
-                sorted_motif_occurrences_alleles.resize(1);
-            }
-
-            for (size_t i = 0; i < sorted_motif_occurrences_alleles.size(); ++i) {
-                std::string motif_ids = get_motif_ids_str(sorted_motif_occurrences_alleles[i]);
-                if (motif_ids.empty()){
-                    motif_ids = ".";
-                }
-                if (i == sorted_motif_occurrences_alleles.size() - 1){
-                    motif_ids_allesles += motif_ids;
-                }
-                else{
-                    motif_ids_allesles += motif_ids + ",";
-                }
-            }
-            if (motif_ids_allesles.empty()){
-                motif_ids_allesles = ".";
-            }
-            const char* mi_str = motif_ids_allesles.c_str();
-            bcf_update_format_string(this->vcf_header, vcf_record, "MI", &mi_str, 1);
-            bcf_update_info_string(this->vcf_header, vcf_record, "CN_ref", CN_ref.c_str());
-            std::string CNs = "";
-            for (size_t i = 0; i < sorted_alleles_CN.size(); ++i) {
-                std::string CN = std::to_string(sorted_alleles_CN[i]);
-                if (i == sorted_alleles_CN.size() - 1){
-                    CNs += CN;
-                }
-                else{
-                    CNs += CN + ",";
-                }
-            }
-            if (CNs.empty()){
-                CNs = ".";
-            }
-            const char* cn_str = CNs.c_str();
-            bcf_update_format_string(this->vcf_header,vcf_record, "CN", &cn_str, 1);
-   
+        std::string CN_H1 = std::to_string(sorted_alleles_CN[0]);
+      
+        std::string CN_H2 = sorted_alleles_CN.size() == 2 ? std::to_string(sorted_alleles_CN[1]) : std::to_string(sorted_alleles_CN[0]);
+       
+        bcf_update_info_string(this->vcf_header, vcf_record, "CN_ref", CN_ref.c_str());
+        std::string CNs = CN_H1 + "," + CN_H2;
+        
+        const char* cn_str = CNs.c_str();
+        bcf_update_format_string(this->vcf_header, vcf_record, "CN", &cn_str, 1);
+      
+        std::string motif_ids_h1 = get_motif_ids_str(sorted_motif_occurrences_alleles[0]);
+        std::string motif_ids_h2 = "";
+        if (sorted_motif_occurrences_alleles.size() >  1){
+            motif_ids_h2 = get_motif_ids_str(sorted_motif_occurrences_alleles[1]);
+        }
+      
+        if (motif_ids_h1.empty()){
+            motif_ids_h1 = "";
+        }
+        if (motif_ids_h2.empty()){
+            motif_ids_h2 = "";
+        }
+        const char* mi_str = "";
+        mi_str = motif_ids_h1.c_str();
+        // chekc if the motifs intervals are the same
+        std::string motif_ids = "";
+        if ((motif_ids_h1 == motif_ids_h2)){ //(sorted_motifs_intervals_alleles[0] == sorted_motifs_intervals_alleles[1]) && 
+            // visualize the motifs intervals
+            homozygous = true;
+            motif_ids = motif_ids_h1;
+            spdlog::info("region: {} is: homozygous", recordInfo.region);
         }
         else{
-
-            std::string CN_H1 = std::to_string(sorted_alleles_CN[0]);
-      
-            std::string CN_H2 = sorted_alleles_CN.size() == 2 ? std::to_string(sorted_alleles_CN[1]) : std::to_string(sorted_alleles_CN[0]);
-       
-            bcf_update_info_string(this->vcf_header, vcf_record, "CN_ref", CN_ref.c_str());
-            std::string CNs = CN_H1 + "," + CN_H2;
-            
-            const char* cn_str = CNs.c_str();
-            bcf_update_format_string(this->vcf_header, vcf_record, "CN", &cn_str, 1);
-      
-            std::string motif_ids_h1 = get_motif_ids_str(sorted_motif_occurrences_alleles[0]);
-            std::string motif_ids_h2 = "";
-            if (sorted_motif_occurrences_alleles.size() >  1){
-                motif_ids_h2 = get_motif_ids_str(sorted_motif_occurrences_alleles[1]);
-            }
-      
-            if (motif_ids_h1.empty()){
-                motif_ids_h1 = "";
-            }
-            if (motif_ids_h2.empty()){
-                motif_ids_h2 = "";
-            }
-            const char* mi_str = "";
-            mi_str = motif_ids_h1.c_str();
-            // chekc if the motifs intervals are the same
-            std::string motif_ids = "";
-            if ((motif_ids_h1 == motif_ids_h2)){ //(sorted_motifs_intervals_alleles[0] == sorted_motifs_intervals_alleles[1]) && 
-                // visualize the motifs intervals
-                homozygous = true;
-                motif_ids = motif_ids_h1;
-                spdlog::info("region: {} is: homozygous", recordInfo.region);
-            }
-            else{
-                motif_ids = motif_ids_h1 + "," + motif_ids_h2;
-                spdlog::info("region: {} is: heterozygous", recordInfo.region);
-            }
-            mi_str = motif_ids.c_str();
-            if (motif_ids.empty()){
-                motif_ids = ".";
-            }
-            bcf_update_format_string(this->vcf_header,vcf_record, "MI", &mi_str, 1);
-        
+            motif_ids = motif_ids_h1 + "," + motif_ids_h2;
+            spdlog::info("region: {} is: heterozygous", recordInfo.region);
         }
+        mi_str = motif_ids.c_str();
+        if (motif_ids.empty()){
+            motif_ids = ".";
+        }
+        bcf_update_format_string(this->vcf_header,vcf_record, "MI", &mi_str, 1);
         // a locus without any read has empty allele sequences, the same as an allele where the whole repeat is deleted.
         // before, they were both turned into the anchor base below, so a locus with no reads came out as 1/1 (a homozygous deletion of
         // the whole repeat). I check the read count first: no reads means no genotype (./.) and no ALT allele

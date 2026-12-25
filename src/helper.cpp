@@ -172,13 +172,13 @@ void TandemTwister::set_cram_decode_fields(samFile* fp) {
      *
      * I need the name (read names group the reads), flag, contig, position, mapping quality, CIGAR and sequence
      * of every read, and the base qualities for the local SNV phasing. The tags are only read for the HP/PS
-     * haplotags (-btg) and the MM/ML methylation tags (-meth), so they are decoded only then. The mate fields
+     * haplotags (-btg, the somatic mode and -mol) and the MM/ML methylation tags (-meth), so they are decoded only then. The mate fields
      * and the MD/NM tags are never used. The calls are the same as with a full decode, only faster.
      *
      * @param fp an open CRAM file whose header has not been read yet
      */
     int fields = SAM_QNAME | SAM_FLAG | SAM_RNAME | SAM_POS | SAM_MAPQ | SAM_CIGAR | SAM_SEQ | SAM_QUAL;
-    if (this->bamIsTagged || this->methylation) {
+    if (this->bamIsTagged || this->methylation || this->somatic || this->write_molecules) {
         fields |= SAM_AUX;
     }
     if (hts_set_opt(fp, CRAM_OPT_REQUIRED_FIELDS, fields) != 0) {

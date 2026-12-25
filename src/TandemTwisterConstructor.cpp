@@ -212,7 +212,7 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
     }
     if (this->analysis_type == "somatic" || this->analysis_type == "germline") {
         if (this->analysis_type == "somatic") {
-            this->manual_reclustering = false;
+            this->manual_reclustering = true;
             this->somatic = true;
         }
         else {
@@ -243,22 +243,21 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
         // local phasing with the SNVs in the flanks, the phase is one extra column for the clustering (LocalPhasing.cpp)
         // on by default for ONT and CLR in the germline mode: without HP tags it removes most of the stutter alleles of the STRs.
         // for CCS it is on when the bam has no HP tags (-btg 0): there it removes most of the
-        // false second alleles, and with HP tags it changes nothing but takes time. the somatic mode is not tested with it yet, so there it stays off
+        // false second alleles, and with HP tags it changes nothing but takes time.
+        // in the somatic mode it is on without HP tags, for all reads. it only sets the inherited alleles of the VCF, the test for mosaic repeats does not use it
         const bool is_ccs = reads_type != "CLR" && reads_type != "ONT";
-        this->local_phasing = getArg<bool>(args, "-lp", "--local_phasing", (this->analysis_type == "germline" && (!is_ccs || !this->bamIsTagged)));
+        this->local_phasing = getArg<bool>(args, "-lp", "--local_phasing", !this->bamIsTagged || (!is_ccs && !this->somatic));
         this->local_phasing_window = getArg<uint32_t>(args, "-lpw", "--local_phasing_window", is_ccs ? 20000 : 10000); // a window longer than the CCS reads doesn't find more SNVs
         this->local_phasing_weight = getArg<float>(args, "-lpwt", "--local_phasing_weight", 4.0);
         if (this->local_phasing_weight < 0) {
             through_error(args,"Error: the weight of the local phasing should be positive");
         }
         // homopolymer model: the alleles of 1 bp motifs come from the length change of each read and an error profile that is
-        // learned from the sample itself (HomopolymerModel.cpp), not from the consensus. on by default for ONT and CLR in the
-        // germline mode, where the reads get the length of homopolymers wrong most often. it needs phased reads (-btg 1 or -lp).
-        // I tested it only with ONT reads; the somatic mode can have more than 2 alleles, so there it is not used
-        this->homopolymer_model = getArg<bool>(args, "-hpm", "--homopolymer_model", (this->analysis_type == "germline" && (reads_type == "CLR" || reads_type == "ONT")));
-        if (this->analysis_type != "germline") {
-            this->homopolymer_model = false;
-        }
+        // learned from the sample itself (HomopolymerModel.cpp), not from the consensus. on by default for ONT and CLR,
+        // where the reads get the length of homopolymers wrong most often. it needs phased reads (-btg 1 or -lp), so in the
+        // somatic mode it is off if both are off. I tested it only with ONT reads.
+        // in the somatic mode it only sets the two inherited alleles of the VCF, the test for mosaic repeats does not use it
+        this->homopolymer_model = getArg<bool>(args, "-hpm", "--homopolymer_model", !is_ccs && (!this->somatic || this->bamIsTagged || this->local_phasing));
         this->abpoa_max_cons = getArg<int>(args, "-abpoa_cons", "--abpoa_max_cons", 2);
         if (this->abpoa_max_cons < 1) {
             this->abpoa_max_cons = 1;
@@ -267,6 +266,25 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
             this->abpoa_max_cons = 2;
         }
         this->keep_cut_sequence = getArg<bool>(args, "-kcr", "--keepCutReads", false);
+        this->write_molecules = getArg<bool>(args, "-mol", "--molecules", false);
+        if (this->somatic) {
+            this->error_model_file = getArg<std::string>(args, "-em", "--error_model", "");
+            this->normal_file = getArg<std::string>(args, "-nm", "--normal", "");
+            std::istringstream files(getArg<std::string>(args, "-bg", "--background", ""));
+            for (std::string file; std::getline(files, file, ',');) {
+                this->background_files.push_back(file);
+            }
+            this->somatic_options.max_p = getArg<double>(args, "-sp", "--somatic_p", this->somatic_options.max_p);
+            // ONT reads with a low quality in the repeat make most of the errors that come back in every run
+            this->somatic_options.min_base_quality = this->reads_type == "CCS" ? 15 : 20;
+            this->somatic_options.min_base_quality = getArg<double>(args, "-sbq", "--somatic_base_quality", this->somatic_options.min_base_quality);
+            if (this->somatic_options.max_p <= 0 || this->somatic_options.max_p > 1) {
+                through_error(args,"Error: the p-value limit of the somatic mode should be between 0 and 1");
+            }
+            if (this->reads_type != "CCS") {
+                spdlog::warn("The somatic mode is experimental for ONT and CLR reads: many calls are sequencing errors that come back in every run");
+            }
+        }
         // methylation needs the MM/ML tags of the reads, so it is off by default
         this->methylation = getArg<bool>(args, "-meth", "--methylation", false);
         this->meth_flank = getArg<uint32_t>(args, "-mflank", "--meth_flank", 0);

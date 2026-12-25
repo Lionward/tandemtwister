@@ -71,11 +71,19 @@ const std::vector<OptionInfo> kAllOptions = {
     {{"--output_file_statistics"}, "Optional phasing summary output file", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-pad", "--padding"}, "Padding around the STR region when extracting reads (default: 0)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-kcr", "--keepCutReads"}, "Retain reads trimmed during preprocessing (default: false)", "Read Extraction", false, true, {"germline", "somatic"}},
+    {{"-mol", "--molecules"}, "Write a table with one row per read: length, motifs, haplotype and why a read is not used (default: false)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-minR", "--minReadsInRegion"}, "Minimum spanning reads required per region (default: 4)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-btg", "--bamIsTagged"}, "Treat BAM as pre-tagged/phased (default: false)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-maxR", "--maxReadsInRegion"}, "Maximum reads used per region, randomly selected, 0 = all (default: 200 for germline, 0 for somatic)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-qs", "--quality_score"}, "Minimum read quality score (default: 10, max: 60)", "Read Extraction", false, true, {"germline", "somatic"}},
     
+    // Test for mosaicism (somatic only)
+    {{"-em", "--error_model"}, "Error model of another run, <output>.error_model.tsv (default: learned from this sample, or from the -bg samples if this sample has only a few regions)", "Somatic Test", false, true, {"somatic"}},
+    {{"-bg", "--background"}, "Tables of other healthy people, same technology and kit, <output>.somatic.tsv.gz, separated by commas", "Somatic Test", false, true, {"somatic"}},
+    {{"-nm", "--normal"}, "Table of the normal sample of the same person, <output>.somatic.tsv.gz (tumour and normal)", "Somatic Test", false, true, {"somatic"}},
+    {{"-sp", "--somatic_p"}, "Largest p-value of a mosaic repeat (default: 0.001)", "Somatic Test", false, true, {"somatic"}},
+    {{"-sbq", "--somatic_base_quality"}, "Minimum mean base quality of the repeat in a read (default: 15 for CCS, 20 for CLR/ONT)", "Somatic Test", false, true, {"somatic"}},
+
     // Methylation (germline/somatic only)
     {{"-meth", "--methylation"}, "Report the CpG 5mC methylation of each allele from the MM/ML tags (default: false)", "Methylation", false, true, {"germline", "somatic"}},
     {{"-mflank", "--meth_flank"}, "Read bases on each side of the TR also used for the methylation (default: 0)", "Methylation", false, true, {"germline", "somatic"}},
@@ -95,10 +103,10 @@ const std::vector<OptionInfo> kAllOptions = {
     {{"-roz", "--removeOutliersZscore"}, "Remove outliers before phasing (default: false)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-abpoa", "--use_abpoa"}, "Build the alleles with abPOA, only for CLR/ONT (default: true for CLR/ONT)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-abpoa_cons", "--abpoa_max_cons"}, "Number of abPOA consensus sequences per region, 1 or 2 (default: 2)", "Clustering", false, true, {"germline", "somatic"}},
-    {{"-lp", "--local_phasing"}, "Phase the reads with the SNVs in the flanks of the TR and use the phase for the clustering (default: true for germline CLR/ONT and for germline CCS without -btg 1, false otherwise)", "Clustering", false, true, {"germline", "somatic"}},
+    {{"-lp", "--local_phasing"}, "Phase the reads with the SNVs in the flanks of the TR and use the phase for the clustering (default: true without -btg 1 and for germline CLR/ONT, false otherwise)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-lpw", "--local_phasing_window"}, "Size of each flank for the local phasing in bp (default: 20000 for CCS, 10000 for CLR/ONT)", "Clustering", false, true, {"germline", "somatic"}},
     {{"-lpwt", "--local_phasing_weight"}, "Weight of the phase in the clustering (default: 4.0)", "Clustering", false, true, {"germline", "somatic"}},
-    {{"-hpm", "--homopolymer_model"}, "Genotype homopolymers (1 bp motifs) with a read length model learned from the sample itself (default: true for germline CLR/ONT, false otherwise)", "Clustering", false, true, {"germline"}},
+    {{"-hpm", "--homopolymer_model"}, "Genotype homopolymers (1 bp motifs) with a read length model learned from the sample itself (default: true for CLR/ONT, false for CCS)", "Clustering", false, true, {"germline", "somatic"}},
     
     // General
     {{"-v", "--verbose"}, "Verbosity level (0: error, 1: critical, 2: info, 3: debug)", "General", false, false, {}},
@@ -267,6 +275,7 @@ void printCommandDoc(const std::string& command, const std::string& activeComman
         "Required Arguments",
         "Alignment Parameters",
         "Read Extraction",
+        "Somatic Test",
         "Reference-based Correction Parameters",
         "Clustering",
         "Methylation",

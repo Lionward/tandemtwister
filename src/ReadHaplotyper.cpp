@@ -260,7 +260,7 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
         return a.size() > b.size();
     });
     
-    if (clusters.size() > 2 && this->manual_reclustering && this->somatic == false) {
+    if (clusters.size() > 2 && this->manual_reclustering) {
         spdlog::debug("Start manual reclustering ");
         std::vector<float> first_cluster_means(region_features.n_cols, 0.0);
         std::vector<float> second_cluster_means(region_features.n_cols, 0.0);
@@ -323,7 +323,7 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
                 }
             }
         }
-    } else if (clusters.size() > 2 && this->manual_reclustering == false && this->somatic == false) {
+    } else if (clusters.size() > 2 && this->manual_reclustering == false) {
         if (clusters.size() > 2) {
                 // add the other clusters to the noise
             for (size_t i = 2; i< clusters.size();++i){
@@ -350,9 +350,7 @@ void TandemTwister::cluster_reads(arma::mat &region_features,std::vector<std::tu
     }
 
     
-    if (this->somatic == false ){
-        final_clusters.resize(2);
-    }
+    final_clusters.resize(2);
     return;
 }
 

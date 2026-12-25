@@ -30,3 +30,7 @@
 *.exe
 *.out
 *.app
+
+# Downloaded test data and the binary
+/data/
+/tandemtwister

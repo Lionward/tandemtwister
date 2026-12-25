@@ -172,7 +172,7 @@ Run `tandemtwister` from an activated environment using the command-first interf
     <strong>Command</strong>
     <ul>
       <li><code>germline</code> / <code>somatic</code> / <code>assembly</code>: Selects the analysis workflow.</li>
-      <li><p><span style="color: #e6b800; font-size: 1.3em;">&#9888;&#65039;</span> <strong>Warning:</strong> <em>Somatic mode is still experimental and has not been fully tested. Use with caution.</em></p></li>
+      <li><p><span style="color: #e6b800; font-size: 1.3em;">&#9888;&#65039;</span> <strong>Warning:</strong> <em>The somatic mode is tested for PacBio HiFi whole genomes. For ONT it is experimental: many of its calls are ONT errors that come back in every run, so check them with HiFi reads.</em></p></li>
     </ul>
   </li>
   <li>
@@ -213,12 +213,23 @@ Run `tandemtwister` from an activated environment using the command-first interf
 <ul>
   <li><code>-pad, --padding</code>: Padding around the STR region to extract reads (Default: 0)</li>
   <li><code>-kcr, --keepCutReads</code>: Keep cut reads (Default: false)</li>
+  <li><code>-mol, --molecules</code>: Write a table with one row for each read at a region to <code>&lt;output&gt;.molecules.tsv.gz</code> (Default: false). The regions are not sorted, but the rows of one region stay together. Columns: region, motifs, read, status, length of the repeat in bp, minimal length (for reads that end inside the repeat), number of motifs, motif path (e.g. <code>0x12,1x1</code>), HP tag, PS tag, local phase, strand, mapping quality, mean base quality in the repeat and read length. Status: <code>spanning</code> and <code>clipped_spanning</code> reads have a length; the others are not used: <code>ends_in_repeat</code>, <code>partial</code>, <code>low_mapq</code>, <code>not_sampled</code> (<code>-maxR</code>), <code>secondary</code>, <code>supplementary</code>, <code>duplicate</code>, <code>qc_fail</code>, <code>not_cut</code></li>
   <li><code>-minR, --minReadsInRegion</code>: Minimum number of reads that should span the region (Default: 4)</li>
   <li><code>-maxR, --maxReadsInRegion</code>: Maximum number of reads used per region. If a region has more reads, a random sample is used (the same one in every run), 0 uses all reads (Default: 200 for germline, 0 for somatic)</li>
   <li><code>-btg, --bamIsTagged</code>: Reads in BAM are phased (Default: false). The HP tags are only compared inside one phase block (PS tag): if the reads of a region come from more than one phase block, the HP values of the blocks are matched by the read lengths. Reads without HP tag are put to the HP cluster with the closest median read length.</li>
   <li><code>-qs, --quality_score</code>: Minimum quality score for a read to be considered (Default: 10, Max: 60)</li>
   </ul>
 
+
+#### Somatic Mode (only <code>somatic</code>)
+
+The somatic mode finds **mosaic repeats**: repeats that have another length in some of the cells than the inherited one. One sample is enough, a normal sample (`-nm`) is optional. Use a phased BAM file with `-btg 1`:
+
+```bash
+tandemtwister somatic -b sample.bam -r ref.fa -m repeats.bed -o sample -sn sample -rt CCS -s 0 -btg 1 -t 8
+```
+
+The mosaic repeats are in `sample.somatic.tsv.gz`, the VCF has the two inherited alleles. **See [SOMATIC.md](SOMATIC.md)** for tumour and normal samples, targeted data, all options and the columns of the table.
 
 #### Correction Parameters
 <div style="margin-left:2em">
@@ -243,10 +254,10 @@ Run `tandemtwister` from an activated environment using the command-first interf
   <li><code>-roz, --removeOutliersZscore</code>: Remove outlier reads for phasing based on Z-score (Default: false)</li>
   <li><code>-abpoa, --use_abpoa</code>: Build the alleles with abPOA (partial order alignment) from all reads of a cluster instead of using one read of the cluster as the allele. Only used for CLR/ONT reads (CLR/ONT Default: true)</li>
   <li><code>-abpoa_cons, --abpoa_max_cons</code>: Number of abPOA consensus sequences built from all reads of a region before the clustering, 1 or 2 (Default: 2)</li>
-  <li><code>-lp, --local_phasing</code>: Phase the reads of each region with the heterozygous SNVs in the flanks of the tandem repeat and use the phase of each read as one more feature for the clustering. Stutter reads of the long reads come from both haplotypes and a real second allele only from one, so the clustering can tell them apart also without HP tags. Only used when the reads are clustered by their features (not with <code>-btg 1</code> in regions with HP tags). Regions with less than 2 SNVs in the flanks are clustered as before. Switch it off with <code>-lp false</code> (Default: true for <code>germline</code> with CLR/ONT reads and with CCS reads without <code>-btg 1</code>, false for CCS reads with <code>-btg 1</code> and for the <code>somatic</code> mode)</li>
+  <li><code>-lp, --local_phasing</code>: Phase the reads of each region with the heterozygous SNVs in the flanks of the tandem repeat and use the phase of each read as one more feature for the clustering. Stutter reads of the long reads come from both haplotypes and a real second allele only from one, so the clustering can tell them apart also without HP tags. Only used when the reads are clustered by their features (not with <code>-btg 1</code> in regions with HP tags). Regions with less than 2 SNVs in the flanks are clustered as before. Switch it off with <code>-lp false</code> (Default: true without <code>-btg 1</code>. With <code>-btg 1</code>: true for <code>germline</code> with CLR/ONT reads, false otherwise)</li>
   <li><code>-lpw, --local_phasing_window</code>: Size of each flank for the local phasing in bp (Default: 20000 for CCS, 10000 for CLR/ONT)</li>
   <li><code>-lpwt, --local_phasing_weight</code>: Weight of the phase in the clustering, the other features are standardized (Default: 4.0)</li>
-  <li><code>-hpm, --homopolymer_model</code>: Genotype homopolymers (1 bp motifs) with a read length model that is learned from the sample itself, instead of the consensus of the reads (see <a href="#homopolymer-genotyping">Homopolymer Genotyping</a>). Switch it off with <code>-hpm false</code> (Default: true for <code>germline</code> with CLR/ONT reads, false otherwise)</li>
+  <li><code>-hpm, --homopolymer_model</code>: Genotype homopolymers (1 bp motifs) with a read length model that is learned from the sample itself, instead of the consensus of the reads (see <a href="#homopolymer-genotyping">Homopolymer Genotyping</a>). Switch it off with <code>-hpm false</code> (Default: true for CLR/ONT reads, false for CCS)</li>
 </ul>
 
 <p><strong>Homopolymers (<code>-hpm</code>):</strong> 1 bp repeats are genotyped with their own model, see <a href="#homopolymer-genotyping">Homopolymer Genotyping</a>.</p>
@@ -290,14 +301,14 @@ Long reads, above all ONT and CLR, get the length of a homopolymer (a run of one
 
 ### How to activate it
 
-- **ONT and CLR reads, germline mode: nothing to do.** The model is on by default (`-hpm true`).
+- **ONT and CLR reads: nothing to do.** The model is on by default (`-hpm true`), also in the somatic mode.
 - **The reads need a phase**, and TandemTwister finds it on its own in one of two ways:
   - with a haplotagged BAM/CRAM (HP and PS tags, e.g. from WhatsHap or LongPhase) run with `-btg 1`. This gives the best results;
   - without HP tags the phase comes from the SNVs in the flanks of each homopolymer (`-lp`, on by default for ONT and CLR). Don't switch `-lp` off when you use the model without `-btg 1`.
 - **Genotype many loci in one run.** The model is learned from all homopolymer loci of the run together. With less than 200 homopolymer loci (e.g. one small region) it can't be learned reliably and a generic profile is used instead. A genome-wide catalog has thousands of homopolymers; if you split a large catalog into jobs, keep the homopolymers of a sample in one job, or split by chromosome rather than into small pieces.
 - **CCS (HiFi) reads:** the model is off by default because it is not tested with them yet. Switch it on with `-hpm true`.
 - **Switch it off** with `-hpm false`; homopolymers are then genotyped like all other repeats (as in v0.4.4).
-- The somatic mode never uses it.
+- In the somatic mode it is only used for the two inherited alleles in the VCF, not to find mosaic repeats.
 
 Example (ONT, haplotagged BAM, the model is on by default):
 

@@ -2,6 +2,21 @@
 
 All notable changes to TandemTwister. The full notes of each version are on the [releases page](https://github.com/Lionward/TandemTwister/releases).
 
+## [v0.6.0]
+
+### Added
+- New somatic mode: each haplotype is tested for reads with another length than sequencing errors can explain. The error rates are learned from the sample itself. The mosaic repeats are in `<output>.somatic.tsv.gz`, the error rates in `<output>.error_model.tsv`. Still experimental. See [SOMATIC.md](SOMATIC.md).
+- Reads with the wrong haplotype tag are a second kind of error in this test (status `like_other_copy` and `uneven_copies`).
+- Options of the somatic mode: `-nm` (normal sample), `-bg` (tables of other people), `-em` (error model of another run), `-sp` (largest p-value), `-sbq` (minimum base quality).
+- `-mol`: table with one row for each read, also in the germline mode.
+
+### Changed
+- The VCF of the somatic mode has only the two inherited alleles. The records of the germline mode are identical to v0.5.0.
+- The homopolymer model (`-hpm`) also sets the inherited alleles in the VCF of the somatic mode (ONT/CLR), and local phasing (`-lp`) is on there without `-btg 1`. The test for mosaic repeats uses neither of them.
+
+### Fixed
+- macOS: no crash any more with CRAM files and two or more threads (`-t`). The threads had too little stack memory to decode CRAM.
+
 ## [v0.5.0]
 
 ### Added
@@ -86,6 +101,7 @@ All notable changes to TandemTwister. The full notes of each version are on the 
 
 - First release: genotyping of tandem repeats from long reads (CLR, CCS, ONT) and aligned assemblies, haplotype-resolved, with noise correction for short motifs in noisy reads.
 
+[v0.6.0]: https://github.com/Lionward/TandemTwister/compare/v0.5.0...v0.6.0
 [v0.5.0]: https://github.com/Lionward/TandemTwister/compare/v0.4.4...v0.5.0
 [v0.4.4]: https://github.com/Lionward/TandemTwister/compare/v0.4.3...v0.4.4
 [v0.4.3]: https://github.com/Lionward/TandemTwister/compare/v0.4.2...v0.4.3

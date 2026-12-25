@@ -1,3 +1,4 @@
+#include "include/BigStackThread.hpp"
 #include "include/FlankAnchor.hpp"
 #include "include/TandemTwister.hpp"
 #include "include/AbpoaWrapper.hpp"
@@ -156,7 +157,7 @@ namespace {
     // the loci of a block have to be on one chromosome and sorted by their start, process_chunk_reads makes the blocks like this
     class SortedReadWindow {
     public:
-        SortedReadWindow(samFile* fp, bam_hdr_t* h, hts_idx_t* idx, const std::vector<std::string>& regions, int min_mapq) : fp_(fp), min_mapq_(min_mapq) {
+        SortedReadWindow(samFile* fp, bam_hdr_t* h, hts_idx_t* idx, const std::vector<std::string>& regions, int min_mapq, bool keep_all) : fp_(fp), min_mapq_(min_mapq), keep_all_(keep_all) {
             /**
              * Open one multi-region iterator over all loci of a block
              * @param fp: The BAM/CRAM file of the thread
@@ -164,6 +165,7 @@ namespace {
              * @param idx: The index
              * @param regions: The regions of the loci (chr:start-end with the padding, the same strings as for sam_itr_querys)
              * @param min_mapq: The minimum mapping quality (-qs), reads below it are not kept
+             * @param keep_all: Keep the reads that are not used as well, the table of the reads (-mol) has a row for them
              */
             if (regions.empty()) {
                 exhausted_ = true;
@@ -235,7 +237,7 @@ namespace {
                 // where all reads have MAPQ < 10) the window would otherwise hold thousands of long reads.
                 // the record is then used again for the next read
                 const uint16_t skip_flags = BAM_FSECONDARY | BAM_FSUPPLEMENTARY | BAM_FDUP | BAM_FQCFAIL;
-                if ((pending_->core.flag & skip_flags) || static_cast<int>(pending_->core.qual) < min_mapq_) {
+                if (!keep_all_ && ((pending_->core.flag & skip_flags) || static_cast<int>(pending_->core.qual) < min_mapq_)) {
                     pending_is_read_ = false;
                     continue;
                 }
@@ -273,6 +275,7 @@ namespace {
         // false when pending_ is allocated but does not hold a read yet (it was skipped and is used for the next read)
         bool pending_is_read_ = false;
         int min_mapq_ = 0;
+        bool keep_all_ = false;
     };
 }
 
@@ -895,8 +898,8 @@ void TandemTwister::cluster_by_features(bool one_copy,
     cluster_reads(region_features, reads_intervals, clusters, noise_cluster, motif_size, extra_features);
 
     // chrX and chrY of a male have only one germline allele (except at their ends): the cluster with the most reads. the second cluster is emptied here and
-    // becomes a copy of the first one later. in the somatic mode the other clusters are the mosaic alleles, so they are kept
-    if (one_copy && !this->somatic) {
+    // becomes a copy of the first one later
+    if (one_copy) {
         if (clusters.size() >= 2 && !clusters[0].empty() && clusters[0].size() == clusters[1].size()) {
             // the same number of reads: take the allele with more copies
             auto total_copies = [](const auto& cluster) {
@@ -1078,7 +1081,8 @@ static std::vector<std::string> random_subset(std::vector<std::string> sequences
 regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_reads, const size_t start_pos, const size_t end_pos, const std::string& region, 
                                     std::vector<std::string>& motifs, uint16_t motif_size, ::string &chr,
                                     std::vector<std::pair<uint32_t, uint32_t>> &tandem_runs,
-                                    std::string &cut_reads_fasta, const std::vector<uint16_t>& lcp, faidx_t* fai) {
+                                    std::string &cut_reads_fasta, const std::vector<uint16_t>& lcp, faidx_t* fai,
+                                    std::vector<tandemtwister::MoleculeRecord>* molecules) {
     /**
      * Process long reads
      * @param locus_reads: The reads that overlap the query region of the locus, in file order (SortedReadWindow)
@@ -1092,6 +1096,7 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
      * @param cut_reads_fasta: The cut reads in FASTA format
      * @param lcp: The longest common prefix array
      * @param fai: The FASTA index (for the reference of the flanks, only used with -lp)
+     * @param molecules: One record for each read at the region is added here (-mol), nullptr if it is not needed
      */
 
     // define the variables that will be outputted
@@ -1233,6 +1238,10 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
             }
             else {
                 ++n_not_spanning;
+                if (molecules != nullptr) {
+                    molecules->push_back(tandemtwister::make_molecule(reads, "ends_in_repeat"));
+                    molecules->back().min_length = tandemtwister::bases_in_repeat(reads, start_pos, end_pos);
+                }
                 return;
             }
         }
@@ -1277,6 +1286,9 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
         
         // if the read is not in the tandem repeat region then continue (this could happen if the read is not covering the whole tandem repeat region)
         if (tandemRepeatsCutPositions.empty()) {
+            if (molecules != nullptr) {
+                molecules->push_back(tandemtwister::make_molecule(reads, "not_cut"));
+            }
             return;
         }
 
@@ -1304,6 +1316,14 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
         length = end - start +1;
         std::string cut_read = cut_sequence(start, end);
         start = start > 0 ? start : 1;
+
+        if (molecules != nullptr) {
+            // the cut read starts with the base in front of the repeat, it is not a part of the length
+            tandemtwister::MoleculeRecord molecule = tandemtwister::make_molecule(reads, read_use == tandemtwister::ReadUse::spanning ? "spanning" : "clipped_spanning");
+            molecule.length = std::max<int64_t>(static_cast<int64_t>(cut_read.size()) - 1, 0);
+            molecule.base_quality = tandemtwister::mean_base_quality(reads, start, start + molecule.length);
+            molecules->push_back(std::move(molecule));
+        }
 
         // add the cut read to the cut reads in FASTA format (this is used for debugging) -kcr option in commanline
         if (this->keep_cut_sequence){
@@ -1428,11 +1448,23 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
     // sample is taken (reservoir sampling: every read has the same chance). before only the first 201 reads were used, these are
     // the reads that start furthest to the left, so long reads (and the alleles that are on them) were preferred.
     // here the reads are only checked and kept, only the selected ones are analysed
+    // the reads that are not used, only for the table of the reads (-mol)
+    auto note_unused = [&](const bam1_t* read, const char* reason) {
+        if (molecules != nullptr && tandemtwister::touches_region(read, start_pos, end_pos)) {
+            molecules->push_back(tandemtwister::make_molecule(read, reason != nullptr ? reason : tandemtwister::molecule_status(read, start_pos, end_pos, this->quality_score)));
+            if (std::string_view(molecules->back().status) == "partial") {
+                molecules->back().min_length = tandemtwister::bases_in_repeat(read, start_pos, end_pos);
+            }
+        }
+    };
     // the reads belong to the SortedReadWindow of the block, they are only read here and the window frees them
     if (this->max_reads == 0) {
         for (bam1_t* locus_read : locus_reads) {
             if (is_usable_read(locus_read)) {
                 analyse_read(locus_read);
+            }
+            else {
+                note_unused(locus_read, nullptr);
             }
         }
     }
@@ -1443,6 +1475,7 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
         uint64_t n_usable = 0;
         for (bam1_t* locus_read : locus_reads) {
             if (!is_usable_read(locus_read)) {
+                note_unused(locus_read, nullptr);
                 continue;
             }
             const uint64_t read_number = n_usable++;
@@ -1454,8 +1487,12 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
             // selected one is copied
             const uint64_t slot = rng() % n_usable;
             if (slot < selected.size()) {
+                note_unused(selected[slot].second.get(), "not_sampled");
                 selected[slot].second.reset(bam_dup1(locus_read));
                 selected[slot].first = read_number;
+            }
+            else {
+                note_unused(locus_read, "not_sampled");
             }
         }
         // back to the order of the bam file
@@ -1656,6 +1693,32 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
 
     spdlog::info("Number of reads in region {}: {}", region, reads_intervals.size());
     bam_destroy1(reads);
+
+    // the motifs of each read, only for the table of the reads (-mol)
+    std::unordered_map<std::string, tandemtwister::MoleculeRecord*> molecule_of_read;
+    if (molecules != nullptr) {
+        for (auto& molecule : *molecules) {
+            if (molecule.length >= 0) {
+                molecule_of_read[molecule.read_name] = &molecule;
+            }
+        }
+        for (const auto& read : reads_intervals) {
+            auto it = molecule_of_read.find(std::get<0>(read));
+            if (it == molecule_of_read.end()) {
+                continue;
+            }
+            const std::vector<Interval>& intervals = std::get<1>(read);
+            it->second->units = static_cast<int64_t>(intervals.size());
+            for (size_t i = 0; i < intervals.size();) {
+                size_t run_end = i + 1;
+                while (run_end < intervals.size() && intervals[run_end].motif_id == intervals[i].motif_id) {
+                    ++run_end;
+                }
+                it->second->motif_path += (i > 0 ? "," : "") + std::to_string(intervals[i].motif_id) + "x" + std::to_string(run_end - i);
+                i = run_end;
+            }
+        }
+    }
     const bool one_copy = hasOneCopy(chr, static_cast<int64_t>(start_pos), static_cast<int64_t>(end_pos), faidx_seq_len(fai, chr.c_str()));
 
 
@@ -1691,6 +1754,12 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
         }
         read_phase = localPhaseScores(observations, region);
         if (read_phase.size() == reads_intervals.size()) {
+            for (size_t i = 0; molecules != nullptr && i < reads_intervals.size(); ++i) {
+                auto it = molecule_of_read.find(std::get<0>(reads_intervals[i]));
+                if (it != molecule_of_read.end()) {
+                    it->second->phase = read_phase[i];
+                }
+            }
             arma::vec phase_column(read_phase);
             extra_features = arma::join_rows(extra_features, phase_column * this->local_phasing_weight);
         }
@@ -1723,8 +1792,6 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
     // if the bam is tagged then cluster the reads based on the hp tag (reads that are not tagged go to the closest hp cluster)
     if (this->bamIsTagged){
         clusters.resize(2);
-        // rows of the reads of each haplotype, only used to search for subclones in the somatic mode
-        std::array<std::vector<size_t>, 2> haplotype_rows;
         if (first_cluter && second_cluster){
 
             // median read length of the tagged reads of hp 1 and hp 2, used to put the not tagged reads to the closest cluster
@@ -1751,11 +1818,9 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
                 if (std::get<2>(read) == 1){
                     // skip the first 4 features (cut_read_length, CN_total, path_purity, path_total_score)
                     clusters[0].push_back(std::make_tuple(std::get<0>(read),std::get<1>(read),read_features_str));
-                    haplotype_rows[0].push_back(read_index);
                 }
                 else if (std::get<2>(read) == 2){
                     clusters[1].push_back(std::make_tuple(std::get<0>(read),std::get<1>(read),read_features_str));
-                    haplotype_rows[1].push_back(read_index);
                 }
                 else if (!hp_lengths[0].empty() && !hp_lengths[1].empty()) {
                     // not tagged read: before it went to the noise cluster, now it goes to the hp cluster with the closest median length
@@ -1764,7 +1829,6 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
                     double distance_hp2 = std::abs(read_features(0) - hp_median[1]);
                     bool closer_to_hp1 = (distance_hp1 < distance_hp2) || (distance_hp1 == distance_hp2 && hp_lengths[0].size() >= hp_lengths[1].size());
                     clusters[closer_to_hp1 ? 0 : 1].push_back(std::make_tuple(std::get<0>(read),std::get<1>(read),read_features_str));
-                    haplotype_rows[closer_to_hp1 ? 0 : 1].push_back(read_index);
                 }
                 else {
                     noise_cluster.push_back(std::make_pair(std::get<0>(read),std::get<1>(read)));
@@ -1785,52 +1849,12 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
                 std::string read_features_str = get_read_features_str(read_features);
                 // only one hp value in the region, so all reads (also the not tagged reads) belong to one allele
                 clusters[0].push_back(std::make_tuple(std::get<0>(read), std::get<1>(read), read_features_str));
-                haplotype_rows[0].push_back(read_index);
             }
         }
         else {
             spdlog::debug("Clustering by features as no haplotypes tags were found in the region.");
             clusters.clear();
             cluster_by_features(one_copy, reads_intervals, clusters, noise_cluster, region_features, motif_size, extra_features);
-        }
-
-        // somatic mode: one haplotype can have more than one allele (subclones), so the reads of each haplotype are clustered
-        // again. the biggest cluster of HP 1 and of HP 2 stay the first two alleles, the other clusters follow by their size
-        if (this->somatic && (first_cluter || second_cluster)) {
-            std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> subclones;
-            for (size_t h = 0; h < 2; ++h) {
-                if (haplotype_rows[h].empty()) {
-                    continue;
-                }
-                std::vector<std::tuple<std::string, std::vector<Interval>, uint8_t>> haplotype_reads;
-                arma::uvec rows(haplotype_rows[h].size());
-                for (size_t i = 0; i < haplotype_rows[h].size(); ++i) {
-                    rows(i) = haplotype_rows[h][i];
-                    haplotype_reads.push_back(reads_intervals[haplotype_rows[h][i]]);
-                }
-                arma::mat haplotype_features = region_features.rows(rows);
-                std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> haplotype_clusters;
-                cluster_reads(haplotype_features, haplotype_reads, haplotype_clusters, noise_cluster, motif_size);
-                if (haplotype_clusters.empty() || haplotype_clusters[0].empty()) {
-                    continue;
-                }
-                clusters[h] = haplotype_clusters[0];
-                for (size_t i = 1; i < haplotype_clusters.size(); ++i) {
-                    if (!haplotype_clusters[i].empty()) {
-                        subclones.push_back(haplotype_clusters[i]);
-                    }
-                }
-            }
-            std::stable_sort(subclones.begin(), subclones.end(), [](const auto& a, const auto& b) { return a.size() > b.size(); });
-            for (auto& subclone : subclones) {
-                // without a second haplotype the first subclone is the second allele
-                if (clusters[1].empty()) {
-                    clusters[1] = std::move(subclone);
-                }
-                else {
-                    clusters.push_back(std::move(subclone));
-                }
-            }
         }
     }
 
@@ -1980,7 +2004,8 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
 
 
 
-std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::vector<size_t>& locus_indices, samFile* fp, bam_hdr_t* h, hts_idx_t* idx, faidx_t* fai,std::string & cut_reads_fasta) {
+std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::vector<size_t>& locus_indices, samFile* fp, bam_hdr_t* h, hts_idx_t* idx, faidx_t* fai,std::string & cut_reads_fasta, BGZF* molecule_file,
+                                                                   std::vector<std::vector<tandemtwister::SomaticHaplotype>>* somatic_haplotypes) {
     /**
      * Process chunk reads
      * @param locus_indices: The loci of one block (indices in TR_regions), on one chromosome and sorted by their start
@@ -1989,6 +2014,8 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::ve
      * @param idx: The index
      * @param fai: The FASTA index
      * @param cut_reads_fasta: The cut reads in FASTA format
+     * @param molecule_file: The table of the reads (-mol), nullptr if it is not written
+     * @param somatic_haplotypes: The read lengths of each haplotype are added here (somatic mode), nullptr if they are not needed
      * @return: A vector of genotype records
      */
 
@@ -2021,7 +2048,7 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::ve
         const int64_t block_query_start = std::max<int64_t>(static_cast<int64_t>(start_pos) - tandemtwister::anchor_max_distance - 1, 1);
         block_regions.push_back(chr + ":" + std::to_string(block_query_start) + "-" + std::to_string(end_pos + tandemtwister::anchor_max_distance + 1));
     }
-    SortedReadWindow read_window(fp, h, idx, block_regions, this->quality_score);
+    SortedReadWindow read_window(fp, h, idx, block_regions, this->quality_score, molecule_file != nullptr);
 
     for (size_t j : locus_indices){
         std::vector<std::string> motifs = std::get<1>(this->TR_regions[j]);
@@ -2111,7 +2138,26 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::ve
         // clear the sequence
         seq.clear();
         // process the long reads
-        regionResult region_results = processLongReads(locus_reads, start_pos, end_pos, region,  motifs,motif_size, chr,tandem_runs_positions,cut_reads_fasta,lcp, fai);//
+        std::vector<tandemtwister::MoleculeRecord> molecules;
+        regionResult region_results = processLongReads(locus_reads, start_pos, end_pos, region,  motifs,motif_size, chr,tandem_runs_positions,cut_reads_fasta,lcp, fai,
+                                                       molecule_file != nullptr || somatic_haplotypes != nullptr ? &molecules : nullptr);
+        if (somatic_haplotypes != nullptr) {
+            // changes are counted in the smallest motif of at least 2 bp, e.g. GAA and not A for FXN
+            const auto unit = std::min_element(motifs.begin(), motifs.end(), [](const std::string& x, const std::string& y) {
+                return std::pair(x.size() < 2, x.size()) < std::pair(y.size() < 2, y.size());
+            });
+            const bool one_copy = hasOneCopy(chr, static_cast<int64_t>(start_pos), static_cast<int64_t>(end_pos), faidx_seq_len(fai, chr.c_str()));
+            for (auto& haplotype : tandemtwister::somatic_haplotypes(region, *unit, molecules, one_copy, this->somatic_options.min_base_quality)) {
+                (*somatic_haplotypes)[j].push_back(std::move(haplotype));
+            }
+        }
+        if (molecule_file != nullptr) {
+            std::string rows = "";
+            tandemtwister::append_molecule_rows(region, motifs, molecules, rows);
+            if (bgzf_write(molecule_file, rows.data(), rows.size()) != static_cast<ssize_t>(rows.size())) {
+                throw std::runtime_error("could not write the table of the reads");
+            }
+        }
         // get the motif ids for the reference
         std::vector<uint16_t> motif_ids_reference = get_motif_ids(path_reference);
         // get the reference coordinates
@@ -2221,6 +2267,68 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::ve
 
 
 
+bool TandemTwister::find_mosaic_repeats(std::vector<std::vector<tandemtwister::SomaticHaplotype>>& parts) {
+    /**
+     * Test of the somatic mode, after all regions are done because the error model is learned from all of them (see SomaticTest.hpp)
+     * @param parts: The haplotypes with their read lengths, one vector for each region (moved)
+     * @return false if a file could not be read or written
+     */
+    std::vector<tandemtwister::SomaticHaplotype> haplotypes;
+    for (auto& part : parts) {
+        std::move(part.begin(), part.end(), std::back_inserter(haplotypes));
+    }
+    try {
+        // a run needs thousands of haplotypes to learn the errors. smaller ones (targeted data) learn them from the other people
+        constexpr size_t enough_haplotypes = 5000;
+        std::vector<tandemtwister::SomaticHaplotype> others;
+        std::vector<tandemtwister::SomaticTable> background;
+        for (const auto& file : this->background_files) {
+            auto table = tandemtwister::read_somatic_table(file);
+            if (this->error_model_file.empty() && haplotypes.size() < enough_haplotypes) {
+                others.insert(others.end(), table.begin(), table.end());
+            }
+            background.push_back(tandemtwister::by_region(std::move(table)));
+        }
+        const auto& examples = others.empty() ? haplotypes : others;
+        auto model = this->error_model_file.empty() ? tandemtwister::learn_error_model(examples, this->somatic_options.min_reads, this->reads_type != "CCS", this->num_threads)
+                                                          : tandemtwister::read_error_model(this->error_model_file);
+        if (model.wrong_tags.p <= 0) {
+            model.wrong_tags = tandemtwister::learn_wrong_tags(haplotypes, this->somatic_options.min_reads);
+        }
+        // printed directly, because warnings are hidden at the default verbosity
+        const char* help = "Use -em with the error model of a larger run, or -bg with healthy samples (same technology and kit)";
+        if (model.rates.empty()) {
+            fmt::print(stderr, "Warning: too few regions to learn the sequencing errors, no region is tested for mosaicism. {}\n", help);
+        }
+        else if (this->error_model_file.empty() && others.empty() && haplotypes.size() < enough_haplotypes) {
+            fmt::print(stderr, "Warning: the sequencing errors were learned from only {} haplotypes, mosaic repeats can be missed because they are learned as errors. {}\n", haplotypes.size(), help);
+        }
+        tandemtwister::SomaticTable normal;
+        if (!this->normal_file.empty()) {
+            normal = tandemtwister::by_region(tandemtwister::read_somatic_table(this->normal_file));
+        }
+        const auto calls = tandemtwister::test_haplotypes(haplotypes, model, background, this->normal_file.empty() ? nullptr : &normal, this->somatic_options, this->num_threads);
+        const std::string table_name = this->output_file + ".somatic.tsv.gz";
+        const std::string model_name = this->output_file + ".error_model.tsv";
+        if (!tandemtwister::write_somatic_table(table_name, haplotypes, calls) || !tandemtwister::write_error_model(model, model_name)) {
+            spdlog::error("Failed to write {} or {}", table_name, model_name);
+            return false;
+        }
+        std::map<std::string, size_t> status;
+        for (const auto& call : calls) {
+            ++status[call.status];
+        }
+        for (const auto& [name, number] : status) {
+            spdlog::info("somatic test: {} haplotypes {}", number, name);
+        }
+    }
+    catch (const std::exception& e) {
+        spdlog::error("Somatic test: {}", e.what());
+        return false;
+    }
+    return true;
+}
+
 void TandemTwister::processRegionsForLongReadsInput() {
     /**
      * Process regions for long reads input using multithreading
@@ -2277,6 +2385,13 @@ void TandemTwister::processRegionsForLongReadsInput() {
     uint32_t num_threads = std::min(this->num_threads, static_cast<uint32_t>(locus_blocks.size()));
     num_threads = std::max<uint32_t>(num_threads, 1);
     std::atomic<bool> thread_failed{false};
+    // every thread writes its own part of the table of the reads (-mol), they are joined at the end. the regions are not sorted, but the rows of one region stay together
+    const std::string molecules_name = this->output_file + ".molecules.tsv.gz";
+    std::vector<std::string> molecule_parts;
+    for (uint32_t i = 0; this->write_molecules && i < num_threads; ++i) {
+        molecule_parts.push_back(molecules_name + ".temp_" + std::to_string(getpid()) + "_" + std::to_string(i));
+    }
+    std::vector<std::vector<tandemtwister::SomaticHaplotype>> somatic_parts(this->somatic ? this->TR_regions.size() : 0); // for the test of the somatic mode, after all regions are done. one for each region, so the result does not depend on the threads
     // Lambda function for thread worker
     auto thread_worker = [&](size_t thread_id) {
         samFile* fp = NULL;
@@ -2289,11 +2404,22 @@ void TandemTwister::processRegionsForLongReadsInput() {
             open_reference_file(this->input_reference, fai);
 
             std::string cut_reads_fasta = "";
+            std::unique_ptr<BGZF, decltype(&bgzf_close)> molecule_file(this->write_molecules ? bgzf_open(molecule_parts[thread_id].c_str(), "w") : nullptr, &bgzf_close);
+            if (this->write_molecules) {
+                const std::string header = thread_id == 0 ? tandemtwister::molecule_header() : "";
+                if (!molecule_file || bgzf_write(molecule_file.get(), header.data(), header.size()) != static_cast<ssize_t>(header.size())) {
+                    throw std::runtime_error("could not write " + molecule_parts[thread_id]);
+                }
+            }
             std::vector<vcfRecordInfoReads> chunk_genotype_records;
             // take the next free block until all blocks are done
             for (size_t taken = next_block.fetch_add(1); taken < block_order.size(); taken = next_block.fetch_add(1)) {
-                std::vector<vcfRecordInfoReads> block_records = process_chunk_reads(locus_blocks[block_order[taken]], fp, h, idx, fai, cut_reads_fasta);
+                std::vector<vcfRecordInfoReads> block_records = process_chunk_reads(locus_blocks[block_order[taken]], fp, h, idx, fai, cut_reads_fasta, molecule_file.get(),
+                                                                                    this->somatic ? &somatic_parts : nullptr);
                 chunk_genotype_records.insert(chunk_genotype_records.end(), block_records.begin(), block_records.end());
+            }
+            if (molecule_file && bgzf_close(molecule_file.release()) != 0) {
+                throw std::runtime_error("could not write " + molecule_parts[thread_id]);
             }
 
             // Collect results thread-safely (file writing done in main thread)
@@ -2337,9 +2463,9 @@ void TandemTwister::processRegionsForLongReadsInput() {
     };
     
     // Launch threads
-    std::vector<std::thread> threads;
+    std::vector<tandemtwister::BigStackThread> threads;
     for (size_t i = 0; i < num_threads; ++i) {
-        threads.emplace_back(thread_worker, i);
+        threads.emplace_back([&thread_worker, i] { thread_worker(i); });
     }
     
     // Wait for all threads to complete
@@ -2348,10 +2474,21 @@ void TandemTwister::processRegionsForLongReadsInput() {
     }
     // the regions of a failed thread are missing, so no VCF is written (before it was written without them and the exit code was 0)
     if (thread_failed) {
+        for (const auto& part : molecule_parts) {
+            std::remove(part.c_str());
+        }
         spdlog::error("Not all regions could be processed, no VCF file was written");
         exit(1);
     }
+    if (this->write_molecules && !tandemtwister::join_bgzf_files(molecule_parts, molecules_name)) {
+        spdlog::error("Failed to write file {}", molecules_name);
+        exit(1);
+    }
     
+    if (this->somatic && !find_mosaic_repeats(somatic_parts)) {
+        exit(1);
+    }
+
     // Log peak memory usage if verbose
     if (this->verbose >= 2 && peak_rss > 0) {
         spdlog::info("Peak memory usage during processing - VM: {:.2f} GB, RSS: {:.2f} GB", 
