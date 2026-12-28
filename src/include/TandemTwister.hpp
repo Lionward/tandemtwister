@@ -85,6 +85,16 @@ struct HomopolymerRead {
     uint8_t haplotype = 0;     // 1 or 2 (HP tag or local SNV phase), 0 if the read is not phased
 };
 
+// a homopolymer run of at least 9 bp inside a locus with a longer motif (e.g. the poly-A of an Alu in a VNTR). the homopolymer
+// model (-hpm) sets its length in each allele, the rest of the allele stays the consensus of the cluster
+struct EmbeddedHomopolymer {
+    uint32_t offset = 0;                        // index of the first base of the run in the reference sequence of the record
+    uint32_t length = 0;                        // length of the run in the reference
+    char base = 'N';
+    bool one_copy = false;                      // one allele only: haploid, or the second allele is a copy of the first one
+    std::vector<HomopolymerRead> reads = {};    // haplotype = the cluster of the read (1 or 2)
+};
+
 struct regionResult {
     std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> clusters = {};
     std::vector<std::pair<std::string, std::vector<Interval>>>  noise_cluster = {};
@@ -104,6 +114,8 @@ struct regionResult {
     uint32_t n_not_spanning = 0;
     // homopolymer model (-hpm): the haplotype of each read (read name -> 1 or 2), from the HP tag or the local SNV phase
     std::unordered_map<std::string, uint8_t> read_haplotype = {};
+    // stutter model (-stm): the length of each cut read of the locus (sorted), in the same frame as the alleles
+    std::vector<uint32_t> read_lengths = {};
     regionResult(
         std::vector<std::vector<std::tuple<std::string, std::vector<Interval>, std::string>>> clusters,
         std::vector<std::pair<std::string, std::vector<Interval>>> noise_cluster,
@@ -176,6 +188,10 @@ struct vcfRecordInfoReads {
     bool one_copy = false;
     // posterior of the genotype of the homopolymer model, negative if the model was not used
     float homopolymer_posterior = -1.0f;
+    // homopolymer model (-hpm): the runs of at least 9 bp inside a locus with a longer motif
+    std::vector<EmbeddedHomopolymer> embedded_homopolymers = {};
+    // stutter model (-stm): the length of each cut read of the locus, the alleles are tested after all loci are done (genotypeStutter)
+    std::vector<uint32_t> stutter_read_lengths = {};
     vcfRecordInfoReads(const std::string &region,
                 const std::vector<std::string> &motifs,
                 const std::vector<std::vector<uint16_t>> &motif_occurrences_alleles,
@@ -310,6 +326,7 @@ public:
     uint32_t local_phasing_window = 10000; // the size of each flank for the local phasing in bp (-lpw)
     float local_phasing_weight = 4.0; // the weight of the phase column in the clustering (-lpwt)
     bool homopolymer_model = false; // if 1 then the alleles of 1 bp motifs come from the homopolymer model and not from the consensus (-hpm)
+    bool stutter_model = false; // if 1 then the heterozygous calls of motifs of 2 bp or more are tested again with a model of the read lengths (-stm)
     uint16_t  tanCon = 2; // the number of consecutive intervals to be considered a tandem run "2*motif_size"
     std::ofstream outfile;
     std::ofstream outfile_cutReads;
@@ -331,7 +348,7 @@ public:
     uint16_t quality_score = 10;
     uint32_t max_reads = 200; // the maximal number of reads per region, randomly selected (0 = all reads, the default for somatic)
     std::string analysis_type = "";
-    std::string version = "v0.6.0";
+    std::string version = "v0.7.0";
     std::string commandline ="";
     uint16_t verbose = 0;
     std::vector<float> motif_match_ratio = {0,1.,1.,1,0.55,0.5,0.65,0.55,0.625,0.65,0.5};
@@ -367,6 +384,8 @@ public:
     uint16_t CN_reference_all_runs,
     uint32_t num_reads_covering_TR
     );
+    // true if the reads are aligned to the consensus with AVX2 on this CPU (ConsensusAligner.cpp)
+    static bool alignmentUsesAvx2();
     private:
         samFile* fp = NULL;
         bam_hdr_t* h = NULL;
@@ -442,8 +461,8 @@ public:
             std::string aligned_read;
             int32_t score;
         };
-        AlignResult needlemanWunschAlign(const std::string& ref, const std::string& read, const AlignmentScores& scores);
-        int32_t needlemanWunschScore(const std::string& ref, const std::string& read, const AlignmentScores& scores);
+        AlignResult alignToClosestConsensus(const std::vector<std::string>& consensus_seqs, const std::string& read,
+                                            const AlignmentScores& scores, int32_t min_score, int& best_idx);
 
         struct RealignFeatures {
             std::vector<Interval> intervals;
@@ -468,7 +487,12 @@ public:
         // homopolymer model (HomopolymerModel.cpp)
         bool homopolymerObservation(const bam1_t* read, int64_t run_start, int64_t run_end, HomopolymerRead& observation);
         void genotypeHomopolymers(std::vector<vcfRecordInfoReads>& records);
+        void collectEmbeddedHomopolymers(vcfRecordInfoReads& record, const regionResult& region_results, const std::vector<bam1_t*>& locus_reads,
+                                         int64_t reference_start, bool one_copy);
         std::string applyHomopolymerChange(const std::string& reference_seq, char base, int32_t change);
+
+        // stutter model (StutterModel.cpp)
+        void genotypeStutter(std::vector<vcfRecordInfoReads>& records);
 
         // phasing functions 
         std::tuple<std::vector<std::vector<uint32_t>>, std::vector<uint32_t>> runDBSCAN(const arma::mat &features_matrix_stdandarized,float eps, uint16_t minPts);

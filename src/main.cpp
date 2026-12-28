@@ -78,6 +78,8 @@ int main(int argc, char *argv[]) {
         spdlog::info("Input reads are {}", TandemTwister.bamIsTagged == true ? "phased" : "not phased");
         spdlog::info("use abPOA: {}", (TandemTwister.use_abpoa && TandemTwister.reads_type != "CCS") ? "true" : "false");
         spdlog::info("local phasing: {}", TandemTwister.local_phasing ? "true" : "false");
+        spdlog::info("stutter model: {}", TandemTwister.stutter_model ? "true" : "false");
+        spdlog::info("read alignment: {}", TandemTwister::alignmentUsesAvx2() ? "AVX2" : "plain");
         spdlog::info("keep cut reads: {}", TandemTwister.keep_cut_sequence == 0 ? "false" : "true");
         spdlog::info("remove outliers z-score: {}", TandemTwister.remove_outliers_zscore == 0 ? "false" : "true");
         spdlog::info("min_match_ratio_l: {}", TandemTwister.min_match_ratio_l);

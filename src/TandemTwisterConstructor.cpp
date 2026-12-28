@@ -258,6 +258,11 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
         // somatic mode it is off if both are off. I tested it only with ONT reads.
         // in the somatic mode it only sets the two inherited alleles of the VCF, the test for mosaic repeats does not use it
         this->homopolymer_model = getArg<bool>(args, "-hpm", "--homopolymer_model", !is_ccs && (!this->somatic || this->bamIsTagged || this->local_phasing));
+        // stutter model: the heterozygous calls of the loci with a motif of 2 bp or more are tested again with the length of each
+        // read and an error profile that is learned from the sample itself (StutterModel.cpp). on by default for ONT and CLR, where
+        // stutter and the length errors of the reads split homozygous loci most often. only in the germline mode, the somatic mode
+        // looks for more than two alleles on purpose. I tested it only with ONT reads.
+        this->stutter_model = !this->somatic && getArg<bool>(args, "-stm", "--stutter_model", !is_ccs);
         this->abpoa_max_cons = getArg<int>(args, "-abpoa_cons", "--abpoa_max_cons", 2);
         if (this->abpoa_max_cons < 1) {
             this->abpoa_max_cons = 1;

@@ -472,7 +472,7 @@ TandemTwister::RealignFeatures TandemTwister::deriveFeaturesFromConsensusAlignme
      * Get the read features from the alignment of the read to the abPOA consensus
      * @param consensus: The consensus sequence from abPOA
      * @param consensus_path: The motif path of the consensus (findBestPath on the consensus)
-     * @param alignment: The alignment of the cut read to the consensus (needlemanWunschAlign)
+     * @param alignment: The alignment of the cut read to the consensus (alignToClosestConsensus)
      * @param motifs: The motifs
      * @return: The intervals of the consensus that are covered by the read and the read features
      *          (length, CN, purity, score and the motif occurences)
@@ -1585,16 +1585,10 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
                 read_path_known = true;
             }
             else if (!consensus_seqs.empty()) {
-                // the closest consensus is found with the score only, the full alignment (with backtrace) is done once with the closest consensus
-                for (size_t cons_idx = 0; cons_idx < consensus_seqs.size(); ++cons_idx) {
-                    int32_t align_score = needlemanWunschScore(consensus_seqs[cons_idx], cut_read_abpoa, scores);
-                    if (align_score > best_align_score) {
-                        best_align_score = align_score;
-                        best_consensus_idx = static_cast<int>(cons_idx);
-                    }
-                }
+                // the read is aligned to each consensus and the alignment of the closest one is kept
+                AlignResult alignment = alignToClosestConsensus(consensus_seqs, cut_read_abpoa, scores, min_align_score, best_consensus_idx);
+                best_align_score = alignment.score;
                 if (best_consensus_idx >= 0 && !consensus_seqs[best_consensus_idx].empty()) {
-                    AlignResult alignment = needlemanWunschAlign(consensus_seqs[best_consensus_idx], cut_read_abpoa, scores);
                     realign_features = deriveFeaturesFromConsensusAlignment(consensus_seqs[best_consensus_idx], consensus_paths[best_consensus_idx], alignment, motifs);
                 }
             }
@@ -1989,6 +1983,16 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
     region_results.n_not_spanning = n_not_spanning;
     region_results.read_haplotype = std::move(homopolymer_haplotypes);
 
+    // stutter model (-stm): the length of each cut read, the cut reads and the consensus of the clusters start at the same
+    // base, so the lengths can be compared with the lengths of the alleles. sorted, because the map has no fixed order
+    if (this->stutter_model && motif_size >= 2) {
+        region_results.read_lengths.reserve(reads_sequences.size());
+        for (const auto& read : reads_sequences) {
+            region_results.read_lengths.push_back(static_cast<uint32_t>(read.second.size()));
+        }
+        std::sort(region_results.read_lengths.begin(), region_results.read_lengths.end());
+    }
+
     // methylation of each cluster, the clusters are final here (also if cluster 1 is a copy of cluster 0)
     if (this->methylation) {
         region_results.methylation.clear();
@@ -2225,6 +2229,12 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::ve
             recordInfo.alleles_methylation = region_results.methylation;
             recordInfo.second_allele_is_copy = region_results.second_allele_is_copy;
             recordInfo.n_not_spanning = region_results.n_not_spanning;
+            // stutter model (-stm): only in the germline mode, where a locus has two alleles at most. a locus with only one copy
+            // (chrX, chrY of a male) is already homozygous
+            if (this->stutter_model && this->analysis_type == "germline" && region_results.clusters.size() <= 2
+                && !hasOneCopy(chr, static_cast<int64_t>(start_pos), static_cast<int64_t>(end_pos), faidx_seq_len(fai, chr.c_str()))) {
+                recordInfo.stutter_read_lengths = std::move(region_results.read_lengths);
+            }
         }
 
         // homopolymer model (-hpm): one observation of each read (its length change between anchors in the flanks), the
@@ -2252,6 +2262,12 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::ve
                 }
                 recordInfo.homopolymer_reads.push_back(observation);
             }
+        }
+        // the runs of at least 9 bp inside a locus with a longer motif get their length from the same model, with the cluster
+        // of each read as its haplotype. only in the germline mode, where a locus has two alleles at most
+        else if (this->homopolymer_model && this->analysis_type == "germline" && region_results.clusters.size() <= 2) {
+            const bool one_copy = hasOneCopy(chr, static_cast<int64_t>(start_pos), static_cast<int64_t>(end_pos), faidx_seq_len(fai, chr.c_str()));
+            collectEmbeddedHomopolymers(recordInfo, region_results, locus_reads, static_cast<int64_t>(start_pos) - 1, one_copy);
         }
 
         // add the recordInfo to the chunk genotype records
@@ -2498,6 +2514,12 @@ void TandemTwister::processRegionsForLongReadsInput() {
     // homopolymer model (-hpm): learned from all homopolymer loci of the run together, then their alleles are set
     if (this->homopolymer_model) {
         genotypeHomopolymers(all_genotype_records);
+    }
+
+    // stutter model (-stm): learned from all loci of the run together, then the heterozygous calls are tested again. it runs
+    // after the homopolymer model, so the runs of one base inside the alleles already have their called length
+    if (this->stutter_model) {
+        genotypeStutter(all_genotype_records);
     }
 
     // the name comes from the output file and the process id, so runs in the same folder can't overwrite each other

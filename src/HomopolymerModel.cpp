@@ -16,6 +16,12 @@
 // of the sample itself, over all its homopolymer loci together, with expectation-maximization (EM). a new chemistry or
 // basecaller needs no new model file.
 //
+// runs inside other repeats: a run of at least 9 bp inside a locus with a longer motif (e.g. the poly-A of an Alu in a
+// VNTR) has the same problem, the rest of its allele is fine. such a run is one more locus of the model, its reads are
+// phased by the cluster they belong to, and the called length replaces the length of the run in the consensus of each
+// allele. the run is found in the allele by the bases next to it; if they are found more than once or not at all, the
+// allele is left as it is.
+//
 // what the model needs and where it is weak:
 //   - it needs phased reads: without any phase it can't tell a homozygous locus with noisy reads from a heterozygous one
 //     with 1 bp between the alleles, and calls too many heterozygous loci
@@ -31,10 +37,14 @@ constexpr int kMaxChange = 12;          // candidate alleles: -12 .. +12 bp agai
 constexpr int kNumCandidates = 2 * kMaxChange + 1;
 constexpr int kMaxError = 8;            // the error profile has one value for each error -8 .. +8 bp, and one for the rest
 constexpr int kNumErrorBins = 2 * kMaxError + 2;
-constexpr int kNumLengthBins = 3;       // length of the run in the reference: < 12, 12 - 17, >= 18 bp
+// length of the run in the reference: < 11, then one bin per 2 bp up to 24, then 25 - 27, 28 - 31 and >= 32 bp
+constexpr std::array<uint32_t, 10> kLengthBinStarts = {11, 13, 15, 17, 19, 21, 23, 25, 28, 32};
+constexpr int kNumLengthBins = static_cast<int>(kLengthBinStarts.size()) + 1;
 constexpr int kNumQualityBins = 3;      // lowest base quality of the read in the run: < 20, 20 - 29, >= 30
 constexpr int kIterations = 8;
 constexpr size_t kMinLociForEm = 200;
+constexpr uint32_t kMinEmbeddedRun = 9;  // runs inside a locus with a longer motif get the model from this length on
+constexpr size_t kRunContext = 8;       // bases on each side that find a run of the reference in an allele
 constexpr double kLog2 = 0.69314718055994530942;
 
 using Profile = std::array<std::array<std::array<double, kNumErrorBins>, kNumQualityBins>, kNumLengthBins>;
@@ -43,17 +53,17 @@ int lengthBin(uint32_t length) {
     /**
      * The bin of the error profile for the length of the run in the reference
      * @param length: The length of the run in the reference
-     * @return: The bin (0, 1 or 2)
+     * @return: The bin (0 .. kNumLengthBins - 1)
      */
     // the bin comes from the reference length of the locus and not from the length of the candidate allele: with the
-    // candidate length, EM could explain the reads with a shifted genotype and a shifted profile
-    if (length < 12) {
-        return 0;
+    // candidate length, EM could explain the reads with a shifted genotype and a shifted profile.
+    // the reads lose more bases the longer the run is. with wide bins the runs at the long end of a bin were called too
+    // short and those at the short end too long, so the bins are 2 bp wide where most runs are
+    int bin = 0;
+    while (bin < static_cast<int>(kLengthBinStarts.size()) && length >= kLengthBinStarts[static_cast<size_t>(bin)]) {
+        ++bin;
     }
-    if (length < 18) {
-        return 1;
-    }
-    return 2;
+    return bin;
 }
 
 int qualityBin(uint8_t quality) {
@@ -100,6 +110,7 @@ double logAddExp(double a, double b) {
 // one homopolymer locus in the EM
 struct Locus {
     size_t record = 0;                      // index of its VCF record
+    int run = -1;                           // index of the run in record.embedded_homopolymers, -1 for a homopolymer locus
     int length_bin = 0;
     int reference_length = 0;
     bool one_copy = false;
@@ -283,6 +294,130 @@ double responsibilityOfA(const HomopolymerRead& read, const std::array<double, k
 } // namespace
 
 
+namespace {
+
+bool sameBase(char a, char b) {
+    return std::toupper(static_cast<unsigned char>(a)) == std::toupper(static_cast<unsigned char>(b));
+}
+
+bool locateRun(const std::string& allele, const std::string& reference_seq, const EmbeddedHomopolymer& run, size_t& run_start, size_t& run_length) {
+    /**
+     * Find a run of the reference in an allele by the bases on both sides of it
+     * @param allele: The allele sequence (the first base is the anchor base before the repeat, as in the reference sequence)
+     * @param reference_seq: The reference sequence of the record
+     * @param run: The run in the reference
+     * @param run_start: The index of the first base of the run in the allele
+     * @param run_length: The length of the run in the allele
+     * @return: true if the run is found exactly once
+     */
+    // the run is the longest stretch of its base, so the bases right before and after it are other bases. I take up to
+    // kRunContext bases on each side; a run that is found more than once (e.g. in each copy of a VNTR) is left as it is
+    const size_t left_begin = (run.offset > kRunContext) ? run.offset - kRunContext : 0;
+    const std::string left = reference_seq.substr(left_begin, run.offset - left_begin);
+    const size_t right_begin = static_cast<size_t>(run.offset) + run.length;
+    const std::string right = reference_seq.substr(right_begin, std::min(kRunContext, reference_seq.size() - right_begin));
+    if (left.empty() && right.empty()) {
+        return false;
+    }
+    size_t found = 0;
+    size_t i = 0;
+    while (i < allele.size()) {
+        if (!sameBase(allele[i], run.base)) {
+            ++i;
+            continue;
+        }
+        size_t j = i;
+        while (j < allele.size() && sameBase(allele[j], run.base)) {
+            ++j;
+        }
+        bool left_matches = (i >= left.size());
+        for (size_t k = 0; left_matches && k < left.size(); ++k) {
+            left_matches = sameBase(allele[i - left.size() + k], left[k]);
+        }
+        bool right_matches = (j + right.size() <= allele.size());
+        for (size_t k = 0; right_matches && k < right.size(); ++k) {
+            right_matches = sameBase(allele[j + k], right[k]);
+        }
+        if (left_matches && right_matches) {
+            ++found;
+            run_start = i;
+            run_length = j - i;
+        }
+        i = j;
+    }
+    return found == 1;
+}
+
+}  // namespace
+
+
+void TandemTwister::collectEmbeddedHomopolymers(vcfRecordInfoReads& record, const regionResult& region_results, const std::vector<bam1_t*>& locus_reads,
+                                                int64_t reference_start, bool one_copy) {
+    /**
+     * Find the homopolymer runs of at least kMinEmbeddedRun bp inside a locus and keep one observation of each read for each run
+     * @param record: The VCF record of the locus, its reference sequence and alleles are set
+     * @param region_results: The clusters of the locus, the cluster of a read is its haplotype
+     * @param locus_reads: The reads of the locus
+     * @param reference_start: The 0-based position of the first base of the reference sequence of the record (the anchor base)
+     * @param one_copy: true if the sample has only one copy of the locus (chrX, chrY of a male)
+     */
+    const std::string& reference = record.reference_seq;
+    if (reference.size() < kMinEmbeddedRun + 1 || record.alleles_seq.empty()) {
+        return;
+    }
+    // the cluster of each read. with one cluster, or a second cluster that is only a copy of the first one, there is one allele
+    const bool one_allele = one_copy || region_results.second_allele_is_copy || region_results.clusters.size() < 2
+                            || region_results.clusters[0].empty() || region_results.clusters[1].empty();
+    std::unordered_map<std::string, uint8_t> read_cluster;
+    for (size_t c = 0; c < region_results.clusters.size() && c < 2; ++c) {
+        for (const auto& read : region_results.clusters[c]) {
+            read_cluster[std::get<0>(read)] = static_cast<uint8_t>(c + 1);
+        }
+    }
+    // the runs of the reference, the anchor base is not part of a run
+    size_t i = 1;
+    while (i < reference.size()) {
+        size_t j = i;
+        while (j < reference.size() && sameBase(reference[j], reference[i])) {
+            ++j;
+        }
+        const char base = static_cast<char>(std::toupper(static_cast<unsigned char>(reference[i])));
+        if (j - i >= kMinEmbeddedRun && base != 'N') {
+            EmbeddedHomopolymer run;
+            run.offset = static_cast<uint32_t>(i);
+            run.length = static_cast<uint32_t>(j - i);
+            run.base = base;
+            run.one_copy = one_allele;
+            const int64_t run_start = reference_start + static_cast<int64_t>(i);
+            const int64_t run_end = run_start + static_cast<int64_t>(run.length);
+            for (const bam1_t* locus_read : locus_reads) {
+                if ((locus_read->core.flag & (BAM_FSECONDARY | BAM_FSUPPLEMENTARY | BAM_FDUP | BAM_FQCFAIL)) != 0) {
+                    continue;
+                }
+                if (static_cast<int>(locus_read->core.qual) < this->quality_score) {
+                    continue;
+                }
+                // only the reads of the clusters: the reads that were left out as noise are not part of an allele
+                auto cluster = read_cluster.find(bam_get_qname(locus_read));
+                if (cluster == read_cluster.end()) {
+                    continue;
+                }
+                HomopolymerRead observation;
+                if (!homopolymerObservation(locus_read, run_start, run_end, observation)) {
+                    continue;
+                }
+                observation.haplotype = one_allele ? 0 : cluster->second;
+                run.reads.push_back(observation);
+            }
+            if (run.reads.size() >= std::max<size_t>(this->minReadsInRegion, 1)) {
+                record.embedded_homopolymers.push_back(std::move(run));
+            }
+        }
+        i = j;
+    }
+}
+
+
 bool TandemTwister::homopolymerObservation(const bam1_t* read, int64_t run_start, int64_t run_end, HomopolymerRead& observation) {
     /**
      * The length change of a read in a homopolymer, measured between two anchors in the flanks
@@ -439,6 +574,23 @@ void TandemTwister::genotypeHomopolymers(std::vector<vcfRecordInfoReads>& record
         locus.reads = record.homopolymer_reads;
         loci.push_back(std::move(locus));
     }
+    // the runs inside the loci with a longer motif: one more locus of the model each, phased by the clusters of the reads
+    size_t n_embedded = 0;
+    for (size_t i = 0; i < records.size(); ++i) {
+        const vcfRecordInfoReads& record = records[i];
+        for (size_t r = 0; r < record.embedded_homopolymers.size(); ++r) {
+            const EmbeddedHomopolymer& run = record.embedded_homopolymers[r];
+            Locus locus;
+            locus.record = i;
+            locus.run = static_cast<int>(r);
+            locus.reference_length = static_cast<int>(run.length);
+            locus.length_bin = lengthBin(run.length);
+            locus.one_copy = run.one_copy;
+            locus.reads = run.reads;
+            loci.push_back(std::move(locus));
+            ++n_embedded;
+        }
+    }
     if (loci.empty()) {
         return;
     }
@@ -447,7 +599,7 @@ void TandemTwister::genotypeHomopolymers(std::vector<vcfRecordInfoReads>& record
     std::sort(loci.begin(), loci.end(), [&](const Locus& first, const Locus& second) {
         const vcfRecordInfoReads& a = records[first.record];
         const vcfRecordInfoReads& b = records[second.record];
-        return std::tie(a.chr, a.start_pos, a.region) < std::tie(b.chr, b.start_pos, b.region);
+        return std::tie(a.chr, a.start_pos, a.region, first.run) < std::tie(b.chr, b.start_pos, b.region, second.run);
     });
 
     // EM over all loci. with too few loci the learned profile is not stable, then the start profile is used
@@ -509,6 +661,14 @@ void TandemTwister::genotypeHomopolymers(std::vector<vcfRecordInfoReads>& record
                 }
             }
         }
+        // the share of the allele changes is symmetric: an allele 1 bp longer than the reference is as common as one 1 bp
+        // shorter. without this EM can explain reads that are too short with alleles that are too short instead of with the
+        // error profile (both fit the reads equally well), and then it calls too many alleles 1 bp shorter than they are
+        for (int c = 1; c <= kMaxChange; ++c) {
+            const double mean = 0.5 * (pi_counts[kMaxChange + c] + pi_counts[kMaxChange - c]);
+            pi_counts[kMaxChange + c] = mean;
+            pi_counts[kMaxChange - c] = mean;
+        }
         double pi_total = 0.0;
         for (double count : pi_counts) {
             pi_total += count;
@@ -520,8 +680,12 @@ void TandemTwister::genotypeHomopolymers(std::vector<vcfRecordInfoReads>& record
             parameters.het = std::clamp(het_sum / n_two_copies, 0.01, 0.9);
         }
     }
-    spdlog::info("Homopolymer model: {} loci, heterozygous share {:.3f}, reads with the exact length (12-17 bp, Q>=30) {:.3f}",
-                 loci.size(), parameters.het, std::exp(parameters.log_profile[1][2][kMaxError]));
+    spdlog::info("Homopolymer model: {} loci ({} of them runs inside other repeats), heterozygous share {:.3f}, reads with the exact length (13-14 bp, Q>=30) {:.3f}",
+                 loci.size(), n_embedded, parameters.het, std::exp(parameters.log_profile[2][2][kMaxError]));
+
+    // the records whose alleles got another run length, their motif paths are computed again at the end
+    std::vector<bool> changed_records(records.size(), false);
+    size_t n_runs_changed = 0;
 
     // the call of each locus: the genotype with the highest posterior. the alleles are the reference with the length change
     for (const Locus& locus : loci) {
@@ -534,6 +698,37 @@ void TandemTwister::genotypeHomopolymers(std::vector<vcfRecordInfoReads>& record
         }
         const auto [a, b] = posterior.genotypes[best];
         vcfRecordInfoReads& record = records[locus.record];
+        if (locus.run >= 0) {
+            // a run inside a longer repeat: haplotype 1 is the first cluster. with two alleles the more likely assignment of
+            // a and b to the clusters decides which allele gets which length
+            const EmbeddedHomopolymer& run = record.embedded_homopolymers[static_cast<size_t>(locus.run)];
+            std::array<int, 2> changes = {a - kMaxChange, b - kMaxChange};
+            if (locus.one_copy) {
+                changes[1] = changes[0];
+            }
+            else if (posterior.assignment_log_odds[best] < 0.0) {
+                std::swap(changes[0], changes[1]);
+            }
+            for (size_t i = 0; i < record.alleles_seq.size() && i < 2; ++i) {
+                std::string& allele = record.alleles_seq[i];
+                const int64_t target = static_cast<int64_t>(run.length) + changes[i];
+                if (allele.empty() || target < 1) {
+                    continue;
+                }
+                size_t run_start = 0;
+                size_t run_length = 0;
+                if (!locateRun(allele, record.reference_seq, run, run_start, run_length)) {
+                    continue;
+                }
+                if (static_cast<int64_t>(run_length) == target) {
+                    continue;
+                }
+                allele.replace(run_start, run_length, static_cast<size_t>(target), run.base);
+                changed_records[locus.record] = true;
+                ++n_runs_changed;
+            }
+            continue;
+        }
         std::vector<std::string> motifs = record.motifs;
         std::sort(motifs.begin(), motifs.end());
         const std::vector<uint16_t> lcp = computeLCP(motifs);
@@ -569,5 +764,37 @@ void TandemTwister::genotypeHomopolymers(std::vector<vcfRecordInfoReads>& record
             record.second_allele_is_copy = false;
         }
         record.homopolymer_posterior = static_cast<float>(posterior.weights[best]);
+    }
+
+    // the motif path and the copy number of the alleles with another run length
+    for (size_t i = 0; i < records.size(); ++i) {
+        if (!changed_records[i]) {
+            continue;
+        }
+        vcfRecordInfoReads& record = records[i];
+        std::vector<std::string> motifs = record.motifs;
+        std::sort(motifs.begin(), motifs.end());
+        const std::vector<uint16_t> lcp = computeLCP(motifs);
+        record.alleles_CN.resize(record.alleles_seq.size(), 0);
+        record.motif_occurrences_alleles.resize(record.alleles_seq.size());
+        record.motifs_intervals_alleles.resize(record.alleles_seq.size());
+        for (size_t a = 0; a < record.alleles_seq.size(); ++a) {
+            if (record.alleles_seq[a].empty()) {
+                continue;
+            }
+            std::string allele_seq = record.alleles_seq[a];
+            std::vector<std::string> motifs_copy = motifs;
+            const std::vector<Interval> path = findBestPath(allele_seq, motifs_copy, this->match_score, this->mismatch_score, this->gap_score, lcp);
+            record.alleles_CN[a] = static_cast<uint32_t>(path.size());
+            record.motif_occurrences_alleles[a].clear();
+            record.motifs_intervals_alleles[a].clear();
+            for (const auto& interval : path) {
+                record.motif_occurrences_alleles[a].push_back(interval.motif_id);
+                record.motifs_intervals_alleles[a].push_back("(" + std::to_string(interval.start) + "-" + std::to_string(interval.end) + ")");
+            }
+        }
+    }
+    if (n_embedded > 0) {
+        spdlog::info("Homopolymer model: {} runs inside other repeats got another length in an allele", n_runs_changed);
     }
 }

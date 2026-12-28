@@ -2,6 +2,17 @@
 
 All notable changes to TandemTwister. The full notes of each version are on the [releases page](https://github.com/Lionward/TandemTwister/releases).
 
+## [v0.7.0]
+
+### Added
+- Stutter model (`-stm`, on by default for ONT/CLR in the germline mode): the heterozygous calls of repeats with a motif of 2 bp or more are tested again with a read length model learned from the sample itself. A homozygous locus whose stutter reads were split into a second cluster is now called homozygous.
+- The homopolymer model (`-hpm`) also sets the length of the runs of one base of at least 9 bp inside other repeats (e.g. the poly-A of an Alu element in a VNTR), in the germline mode. The reads of such a run are phased by their cluster, and the called length replaces the length of the run in the consensus of each allele.
+
+### Changed
+- Faster: the reads are aligned to the abPOA consensus with AVX2 (8 or 16 cells at once) if the CPU has it, and each read is aligned to each consensus only once (before: a score pass and then a second alignment to the closest consensus). The genotypes are identical. The CPU is checked at the start, so the same binary still runs without AVX2.
+- The homopolymer model and the stutter model are explained in [HOMOPOLYMER.md](HOMOPOLYMER.md) and [STUTTER.md](STUTTER.md), the README has a short summary of each.
+- The error profile of the homopolymer model has one bin per 2 bp of run length (before: < 12, 12-17 and >= 18 bp), and the prior of the allele lengths is symmetric. Both fix a bias to alleles that were called 1 bp too short or too long.
+
 ## [v0.6.0]
 
 ### Added
@@ -101,6 +112,7 @@ All notable changes to TandemTwister. The full notes of each version are on the 
 
 - First release: genotyping of tandem repeats from long reads (CLR, CCS, ONT) and aligned assemblies, haplotype-resolved, with noise correction for short motifs in noisy reads.
 
+[v0.7.0]: https://github.com/Lionward/TandemTwister/compare/v0.6.0...v0.7.0
 [v0.6.0]: https://github.com/Lionward/TandemTwister/compare/v0.5.0...v0.6.0
 [v0.5.0]: https://github.com/Lionward/TandemTwister/compare/v0.4.4...v0.5.0
 [v0.4.4]: https://github.com/Lionward/TandemTwister/compare/v0.4.3...v0.4.4
