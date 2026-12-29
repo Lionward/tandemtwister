@@ -355,7 +355,7 @@ public:
     uint16_t quality_score = 10;
     uint32_t max_reads = 200; // the maximal number of reads per region, randomly selected (0 = all reads, the default for somatic)
     std::string analysis_type = "";
-    std::string version = "v0.8.1";
+    std::string version = "v0.8.3";
     std::string commandline ="";
     uint16_t verbose = 0;
     std::vector<float> motif_match_ratio = {0,1.,1.,1,0.55,0.5,0.65,0.55,0.625,0.65,0.5};
@@ -492,10 +492,10 @@ public:
         std::vector<double> localPhaseScores(const std::vector<ReadSnvObservations>& observations, const std::string& region);
 
         // homopolymer model (HomopolymerModel.cpp)
-        bool homopolymerObservation(const bam1_t* read, int64_t run_start, int64_t run_end, HomopolymerRead& observation);
+        bool homopolymerObservation(const bam1_t* read, int64_t run_start, int64_t run_end, const std::string& context, int64_t context_start, HomopolymerRead& observation);
         void genotypeHomopolymers(std::vector<vcfRecordInfoReads>& records);
         void collectEmbeddedHomopolymers(vcfRecordInfoReads& record, const regionResult& region_results, const std::vector<bam1_t*>& locus_reads,
-                                         int64_t reference_start, bool one_copy);
+                                         int64_t reference_start, const std::string& context, int64_t context_start, bool one_copy);
         std::string applyHomopolymerChange(const std::string& reference_seq, char base, int32_t change);
 
         // stutter model (StutterModel.cpp)
