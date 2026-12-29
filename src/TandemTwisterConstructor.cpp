@@ -271,7 +271,8 @@ TandemTwister::TandemTwister(int argc, char *argv[]) {
             this->abpoa_max_cons = 2;
         }
         this->keep_cut_sequence = getArg<bool>(args, "-kcr", "--keepCutReads", false);
-        this->write_molecules = getArg<bool>(args, "-mol", "--molecules", false);
+        this->write_read_sequences = getArg<bool>(args, "-rs", "--readSequences", false);
+        this->write_molecules = getArg<bool>(args, "-mol", "--molecules", false) || this->write_read_sequences; // -rs are more columns of this table
         if (this->somatic) {
             this->error_model_file = getArg<std::string>(args, "-em", "--error_model", "");
             this->normal_file = getArg<std::string>(args, "-nm", "--normal", "");

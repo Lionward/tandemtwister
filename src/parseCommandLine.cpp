@@ -72,6 +72,7 @@ const std::vector<OptionInfo> kAllOptions = {
     {{"-pad", "--padding"}, "Padding around the STR region when extracting reads (default: 0)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-kcr", "--keepCutReads"}, "Retain reads trimmed during preprocessing (default: false)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-mol", "--molecules"}, "Write a table with one row per read: length, motifs, haplotype and why a read is not used (default: false)", "Read Extraction", false, true, {"germline", "somatic"}},
+    {{"-rs", "--readSequences"}, "Add the allele, the bases, the motif positions and the methylation of each read to the table of -mol, for the read view of ProleTRact. Turns -mol on (default: false)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-minR", "--minReadsInRegion"}, "Minimum spanning reads required per region (default: 4)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-btg", "--bamIsTagged"}, "Treat BAM as pre-tagged/phased (default: false)", "Read Extraction", false, true, {"germline", "somatic"}},
     {{"-maxR", "--maxReadsInRegion"}, "Maximum reads used per region, randomly selected, 0 = all (default: 200 for germline, 0 for somatic)", "Read Extraction", false, true, {"germline", "somatic"}},

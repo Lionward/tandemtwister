@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iterator>
 #include <spdlog/spdlog.h>
+#include <unistd.h>
 
 namespace tandemtwister {
 
@@ -33,11 +34,12 @@ bool touches_region(const bam1_t* read, int64_t region_start, int64_t region_end
     return (read->core.pos < region_end && bam_endpos(read) > region_start) || classify_read(read, region_start, region_end) != ReadUse::no;
 }
 
-int64_t bases_in_repeat(const bam1_t* read, int64_t region_start, int64_t region_end) {
+std::pair<int64_t, int64_t> part_in_repeat(const bam1_t* read, int64_t region_start, int64_t region_end) {
+    const std::pair<int64_t, int64_t> unknown = {-1, -1};
     const uint32_t* cigar = bam_get_cigar(read);
     const uint32_t n_cigar = read->core.n_cigar;
     if (n_cigar == 0 || read->core.l_qseq == 0) {
-        return -1;
+        return unknown;
     }
     // a clipped part only counts if the read is cut off at the repeat, otherwise it can be anything (e.g. an adapter)
     const ReadUse use = classify_read(read, region_start, region_end);
@@ -56,7 +58,7 @@ int64_t bases_in_repeat(const bam1_t* read, int64_t region_start, int64_t region
             first = position + 1;
         }
         else if (use != ReadUse::clipped_right) {
-            return -1; // the border is deleted in the read
+            return unknown; // the border is deleted in the read
         }
         else {
             first = last - bam_cigar_oplen(cigar[n_cigar - 1]); // the alignment ends in front of the repeat
@@ -68,13 +70,18 @@ int64_t bases_in_repeat(const bam1_t* read, int64_t region_start, int64_t region
             last = position;
         }
         else if (use != ReadUse::clipped_left) {
-            return -1;
+            return unknown;
         }
         else {
             last = bam_cigar_oplen(cigar[0]);
         }
     }
-    return last >= first ? last - first : -1;
+    return last >= first ? std::pair(first, last) : unknown;
+}
+
+int64_t bases_in_repeat(const bam1_t* read, int64_t region_start, int64_t region_end) {
+    const auto [first, last] = part_in_repeat(read, region_start, region_end);
+    return first < 0 ? -1 : last - first;
 }
 
 double mean_base_quality(const bam1_t* read, int64_t first, int64_t last) {
@@ -107,23 +114,74 @@ MoleculeRecord make_molecule(const bam1_t* read, const char* status) {
     return molecule;
 }
 
-std::string molecule_header() {
-    return "#region\tmotifs\tread\tstatus\tlength\tmin_length\tunits\tmotif_path\thaplotype\tphase_block\tphase\tstrand\tmapq\tbase_quality\tread_length\n";
+std::string molecule_header(bool with_sequences) {
+    const std::string columns = "#region\tmotifs\tread\tstatus\tlength\tmin_length\tunits\tmotif_path\thaplotype\tphase_block\tphase\tstrand\tmapq\tbase_quality\tread_length";
+    return columns + (with_sequences ? "\tallele\tsequence\tspans\tside\tmethylation\tcpgs\n" : "\n");
 }
 
-void append_molecule_rows(const std::string& region, const std::vector<std::string>& motifs, const std::vector<MoleculeRecord>& molecules, std::string& rows) {
+void append_molecule_rows(const std::string& region, const std::vector<std::string>& motifs, const std::vector<MoleculeRecord>& molecules, bool with_sequences, std::string& rows) {
     auto number = [](int64_t value) { return value < 0 ? std::string(".") : std::to_string(value); };
+    auto text = [](const std::string& value) { return value.empty() ? std::string(".") : value; };
     std::string prefix = region + "\t";
     for (size_t i = 0; i < motifs.size(); ++i) {
         prefix += (i > 0 ? "," : "") + motifs[i];
     }
     prefix += "\t";
     for (const auto& molecule : molecules) {
-        fmt::format_to(std::back_inserter(rows), "{}{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2f}\t{}\t{}\t{}\t{}\n", prefix, molecule.read_name, molecule.status,
+        fmt::format_to(std::back_inserter(rows), "{}{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2f}\t{}\t{}\t{}\t{}", prefix, molecule.read_name, molecule.status,
                        number(molecule.length), number(molecule.min_length), number(molecule.units), molecule.motif_path.empty() ? "." : molecule.motif_path,
                        molecule.haplotype, number(molecule.phase_block), molecule.phase, molecule.strand, molecule.mapping_quality,
                        molecule.base_quality < 0 ? std::string(".") : fmt::format("{:.1f}", molecule.base_quality), molecule.read_length);
+        if (with_sequences) {
+            fmt::format_to(std::back_inserter(rows), "\t{}\t{}\t{}\t{}\t{}\t{}", text(molecule.allele), text(molecule.sequence), text(molecule.spans),
+                           text(molecule.side), text(molecule.methylation), number(molecule.cpgs));
+        }
+        rows += '\n';
     }
+}
+
+bool change_alleles(const std::string& table, const std::unordered_map<std::string, AlleleChange>& changes) {
+    if (changes.empty()) {
+        return true;
+    }
+    const std::string changed_table = table + ".temp_" + std::to_string(getpid());
+    BGZF* input = bgzf_open(table.c_str(), "r");
+    BGZF* output = bgzf_open(changed_table.c_str(), "w");
+    bool ok = input != nullptr && output != nullptr;
+    kstring_t line = KS_INITIALIZE;
+    int read = -1;
+    while (ok && (read = bgzf_getline(input, '\n', &line)) >= 0) {
+        std::string row(line.s, line.l);
+        const auto change = changes.find(row.substr(0, row.find('\t')));
+        if (change != changes.end()) {
+            size_t column = 0; // the allele is the first column behind the 15 columns of -mol
+            for (int i = 0; i < 15 && column != std::string::npos; ++i) {
+                column = row.find('\t', column + (i > 0 ? 1 : 0));
+            }
+            if (column != std::string::npos) {
+                const size_t end = row.find('\t', column + 1);
+                const std::string allele = row.substr(column + 1, end - column - 1);
+                if (allele == "1" || allele == "2") {
+                    row.replace(column + 1, 1, change->second == AlleleChange::one_allele ? "1,2" : (allele == "1" ? "2" : "1"));
+                }
+            }
+        }
+        row += '\n';
+        ok = bgzf_write(output, row.data(), row.size()) == static_cast<ssize_t>(row.size());
+    }
+    ok = ok && read == -1; // -1 is the end of the file, less is an error
+    ks_free(&line);
+    if (input != nullptr) {
+        bgzf_close(input);
+    }
+    if (output != nullptr && bgzf_close(output) != 0) {
+        ok = false;
+    }
+    if (!ok || std::rename(changed_table.c_str(), table.c_str()) != 0) {
+        std::remove(changed_table.c_str());
+        return false;
+    }
+    return true;
 }
 
 bool join_bgzf_files(const std::vector<std::string>& parts, const std::string& output) {

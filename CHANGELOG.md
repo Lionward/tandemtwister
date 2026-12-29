@@ -2,6 +2,14 @@
 
 All notable changes to TandemTwister. The full notes of each version are on the [releases page](https://github.com/Lionward/TandemTwister/releases).
 
+## [v0.8.0]
+
+### Added
+- `-rs`: the allele, the bases, the motif positions and the methylation of each read, as more columns in the table of `-mol`. ProleTRact 2.2.0 draws its read view from it. The VCF, and the table without `-rs`, are identical to v0.7.0.
+
+### Fixed
+- TandemTwister compiles again on ARM processors, for example Macs with an Apple chip. v0.7.0 stopped with `use of undeclared identifier 'kShortLimit'`.
+
 ## [v0.7.0]
 
 ### Added
@@ -112,6 +120,7 @@ All notable changes to TandemTwister. The full notes of each version are on the 
 
 - First release: genotyping of tandem repeats from long reads (CLR, CCS, ONT) and aligned assemblies, haplotype-resolved, with noise correction for short motifs in noisy reads.
 
+[v0.8.0]: https://github.com/Lionward/TandemTwister/compare/v0.7.0...v0.8.0
 [v0.7.0]: https://github.com/Lionward/TandemTwister/compare/v0.6.0...v0.7.0
 [v0.6.0]: https://github.com/Lionward/TandemTwister/compare/v0.5.0...v0.6.0
 [v0.5.0]: https://github.com/Lionward/TandemTwister/compare/v0.4.4...v0.5.0

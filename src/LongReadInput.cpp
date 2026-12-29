@@ -1192,6 +1192,47 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
     };
 
     // the flanks next to the repeat, searched in the reads that are soft-clipped at the repeat (long expansions)
+    // the bases [first, last) of a read
+    auto read_bases = [](const bam1_t* read, int64_t first, int64_t last) {
+        std::string sequence;
+        first = std::max<int64_t>(first, 0);
+        last = std::min<int64_t>(last, read->core.l_qseq);
+        sequence.reserve(last > first ? last - first : 0);
+        for (int64_t i = first; i < last; ++i) {
+            sequence.push_back(seq_nt16_str[bam_seqi(bam_get_seq(read), i)]);
+        }
+        return sequence;
+    };
+    // the motifs of a read for its row in the table (-mol): run-length encoded, and with -rs the position of each one
+    auto set_motifs = [&](tandemtwister::MoleculeRecord& molecule, const std::vector<Interval>& intervals) {
+        for (size_t i = 0; i < intervals.size();) {
+            size_t run_end = i + 1;
+            while (run_end < intervals.size() && intervals[run_end].motif_id == intervals[i].motif_id) {
+                ++run_end;
+            }
+            molecule.motif_path += (i > 0 ? "," : "") + std::to_string(intervals[i].motif_id) + "x" + std::to_string(run_end - i);
+            i = run_end;
+        }
+        for (size_t i = 0; this->write_read_sequences && i < intervals.size(); ++i) {
+            molecule.spans += (i > 0 ? "_(" : "(") + std::to_string(intervals[i].start) + "-" + std::to_string(intervals[i].end) + ")";
+        }
+    };
+    // a read that ends inside the repeat: how much of the repeat it has, and with -rs also which bases and motifs
+    auto set_part_in_repeat = [&](tandemtwister::MoleculeRecord& molecule, const bam1_t* read) {
+        const auto [first, last] = tandemtwister::part_in_repeat(read, start_pos, end_pos);
+        molecule.min_length = first < 0 ? -1 : last - first;
+        if (!this->write_read_sequences || molecule.min_length <= 0) {
+            return;
+        }
+        const tandemtwister::ReadUse use = tandemtwister::classify_read(read, start_pos, end_pos);
+        const bool has_left = read->core.pos < static_cast<int64_t>(start_pos) && use != tandemtwister::ReadUse::clipped_left;
+        const bool has_right = bam_endpos(read) > static_cast<int64_t>(end_pos) && use != tandemtwister::ReadUse::clipped_right;
+        molecule.side = has_left == has_right ? "" : (has_left ? "left" : "right");
+        molecule.sequence = read_bases(read, first, last);
+        std::string sequence = molecule.sequence;
+        set_motifs(molecule, findBestPath(sequence, motifs, this->match_score, this->mismatch_score, this->gap_score, lcp));
+    };
+
     std::string left_flank = "";
     std::string right_flank = "";
     bool flanks_loaded = false;
@@ -1240,7 +1281,7 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
                 ++n_not_spanning;
                 if (molecules != nullptr) {
                     molecules->push_back(tandemtwister::make_molecule(reads, "ends_in_repeat"));
-                    molecules->back().min_length = tandemtwister::bases_in_repeat(reads, start_pos, end_pos);
+                    set_part_in_repeat(molecules->back(), reads);
                 }
                 return;
             }
@@ -1298,16 +1339,9 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
         }
 
         // the bases of the read between two cut positions (1-based), only these bases are decoded and never more than the read has
-        const uint32_t read_length = static_cast<uint32_t>(reads->core.l_qseq);
         auto cut_sequence = [&](uint32_t cut_start, uint32_t cut_end) {
             const uint32_t first = cut_start > 0 ? cut_start - 1 : 0;
-            const uint32_t last = std::min(first + (cut_end - cut_start + 1), read_length);
-            std::string sequence;
-            sequence.reserve(last > first ? last - first : 0);
-            for (uint32_t i = first; i < last; ++i) {
-                sequence.push_back(seq_nt16_str[bam_seqi(seq_data, i)]);
-            }
-            return sequence;
+            return read_bases(reads, first, static_cast<int64_t>(first) + (cut_end - cut_start + 1));
         };
 
         region_features_idx = 0;
@@ -1322,6 +1356,9 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
             tandemtwister::MoleculeRecord molecule = tandemtwister::make_molecule(reads, read_use == tandemtwister::ReadUse::spanning ? "spanning" : "clipped_spanning");
             molecule.length = std::max<int64_t>(static_cast<int64_t>(cut_read.size()) - 1, 0);
             molecule.base_quality = tandemtwister::mean_base_quality(reads, start, start + molecule.length);
+            if (this->write_read_sequences) {
+                molecule.sequence = cut_read;
+            }
             molecules->push_back(std::move(molecule));
         }
 
@@ -1453,7 +1490,7 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
         if (molecules != nullptr && tandemtwister::touches_region(read, start_pos, end_pos)) {
             molecules->push_back(tandemtwister::make_molecule(read, reason != nullptr ? reason : tandemtwister::molecule_status(read, start_pos, end_pos, this->quality_score)));
             if (std::string_view(molecules->back().status) == "partial") {
-                molecules->back().min_length = tandemtwister::bases_in_repeat(read, start_pos, end_pos);
+                set_part_in_repeat(molecules->back(), read);
             }
         }
     };
@@ -1703,13 +1740,10 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
             }
             const std::vector<Interval>& intervals = std::get<1>(read);
             it->second->units = static_cast<int64_t>(intervals.size());
-            for (size_t i = 0; i < intervals.size();) {
-                size_t run_end = i + 1;
-                while (run_end < intervals.size() && intervals[run_end].motif_id == intervals[i].motif_id) {
-                    ++run_end;
-                }
-                it->second->motif_path += (i > 0 ? "," : "") + std::to_string(intervals[i].motif_id) + "x" + std::to_string(run_end - i);
-                i = run_end;
+            set_motifs(*it->second, intervals);
+            if (const auto methylated = read_methylation.find(it->first); this->write_read_sequences && methylated != read_methylation.end()) {
+                it->second->methylation = tandemtwister::format_methylation_fraction(methylated->second);
+                it->second->cpgs = methylated->second.n_cpg;
             }
         }
     }
@@ -2008,6 +2042,41 @@ regionResult TandemTwister::processLongReads(const std::vector<bam1_t*>& locus_r
 
 
 
+// the allele of each read for the table of the reads (-rs): the number of its cluster. the homopolymer model and the stutter model
+// can still change the alleles after all loci are done, final_allele_changes has the changes to the numbers of the VCF
+static void set_allele_of_reads(std::vector<tandemtwister::MoleculeRecord>& molecules, const regionResult& results) {
+    if (results.clusters.size() != 2 || results.alt_seqs.size() != 2 || (results.clusters[0].empty() && results.clusters[1].empty())) {
+        return;
+    }
+    std::unordered_map<std::string, std::string> allele_of_read;
+    for (size_t i = 0; i < 2; ++i) {
+        for (const auto& read : results.clusters[i]) {
+            allele_of_read[std::get<0>(read)] = results.second_allele_is_copy ? "1,2" : (i == 0 ? "1" : "2");
+        }
+    }
+    for (auto& molecule : molecules) {
+        const auto it = molecule.length >= 0 ? allele_of_read.find(molecule.read_name) : allele_of_read.end();
+        if (it != allele_of_read.end()) {
+            molecule.allele = it->second;
+        }
+    }
+}
+
+// the regions where the reads get another allele number than the number of their cluster: writeRecordsToVcf puts the alleles that are
+// the same as the reference first, and the stutter model can make both clusters one allele
+static std::unordered_map<std::string, tandemtwister::AlleleChange> final_allele_changes(const std::vector<vcfRecordInfoReads>& records) {
+    std::unordered_map<std::string, tandemtwister::AlleleChange> changes;
+    for (const auto& record : records) {
+        if (record.second_allele_is_copy) {
+            changes[record.region] = tandemtwister::AlleleChange::one_allele;
+        }
+        else if (record.alleles_seq.size() == 2 && record.alleles_seq[0] != record.reference_seq && record.alleles_seq[1] == record.reference_seq) {
+            changes[record.region] = tandemtwister::AlleleChange::swapped;
+        }
+    }
+    return changes;
+}
+
 std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::vector<size_t>& locus_indices, samFile* fp, bam_hdr_t* h, hts_idx_t* idx, faidx_t* fai,std::string & cut_reads_fasta, BGZF* molecule_file,
                                                                    std::vector<std::vector<tandemtwister::SomaticHaplotype>>* somatic_haplotypes) {
     /**
@@ -2156,8 +2225,12 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::ve
             }
         }
         if (molecule_file != nullptr) {
+            // the homopolymer model sets the alleles from all regions together, not from the clusters
+            if (this->write_read_sequences && !(this->homopolymer_model && motif_size == 1)) {
+                set_allele_of_reads(molecules, region_results);
+            }
             std::string rows = "";
-            tandemtwister::append_molecule_rows(region, motifs, molecules, rows);
+            tandemtwister::append_molecule_rows(region, motifs, molecules, this->write_read_sequences, rows);
             if (bgzf_write(molecule_file, rows.data(), rows.size()) != static_cast<ssize_t>(rows.size())) {
                 throw std::runtime_error("could not write the table of the reads");
             }
@@ -2422,7 +2495,7 @@ void TandemTwister::processRegionsForLongReadsInput() {
             std::string cut_reads_fasta = "";
             std::unique_ptr<BGZF, decltype(&bgzf_close)> molecule_file(this->write_molecules ? bgzf_open(molecule_parts[thread_id].c_str(), "w") : nullptr, &bgzf_close);
             if (this->write_molecules) {
-                const std::string header = thread_id == 0 ? tandemtwister::molecule_header() : "";
+                const std::string header = thread_id == 0 ? tandemtwister::molecule_header(this->write_read_sequences) : "";
                 if (!molecule_file || bgzf_write(molecule_file.get(), header.data(), header.size()) != static_cast<ssize_t>(header.size())) {
                     throw std::runtime_error("could not write " + molecule_parts[thread_id]);
                 }
@@ -2520,6 +2593,12 @@ void TandemTwister::processRegionsForLongReadsInput() {
     // after the homopolymer model, so the runs of one base inside the alleles already have their called length
     if (this->stutter_model) {
         genotypeStutter(all_genotype_records);
+    }
+
+    // the reads get the allele numbers of the VCF, now that no model changes the alleles any more
+    if (this->write_read_sequences && !tandemtwister::change_alleles(molecules_name, final_allele_changes(all_genotype_records))) {
+        spdlog::error("Failed to write file {}", molecules_name);
+        exit(1);
     }
 
     // the name comes from the output file and the process id, so runs in the same folder can't overwrite each other

@@ -20,6 +20,8 @@ namespace {
 
 // a value far below any score, but far enough from INT32_MIN that adding gap scores can't overflow
 constexpr int32_t kMinusInfinity = INT32_MIN / 4;
+// the largest value of a cell with which the rows of 16 bit can be used, checked on every CPU
+constexpr int32_t kShortLimit = 15000;
 
 
 void alignRowScalar(const std::string& read, char ref_base, const int32_t* previous_row, int32_t* current_row,
@@ -181,7 +183,6 @@ void alignRowAvx2(const std::string& read, char ref_base, const int32_t* previou
 // the same with 16 bit values, 16 cells at once. only used if no score of the matrix can get near the limit of 16 bit
 // (shortFits), this is the case for most STRs. the adds saturate, so the minus infinity of the free lanes can't wrap
 constexpr int16_t kMinusInfinityShort = -16000;
-constexpr int32_t kShortLimit = 15000;
 
 
 template <int lanes>
