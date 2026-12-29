@@ -45,6 +45,8 @@ constexpr int kIterations = 8;
 constexpr size_t kMinLociForEm = 200;
 constexpr uint32_t kMinEmbeddedRun = 9;  // runs inside a locus with a longer motif get the model from this length on
 constexpr size_t kRunContext = 8;       // bases on each side that find a run of the reference in an allele
+constexpr int64_t kReadContext = 3;     // bases on each side that find a run of the reference in a read
+constexpr int64_t kReadMargin = 10;     // the run is searched this far outside of the anchors
 constexpr double kLog2 = 0.69314718055994530942;
 
 using Profile = std::array<std::array<std::array<double, kNumErrorBins>, kNumQualityBins>, kNumLengthBins>;
@@ -348,17 +350,73 @@ bool locateRun(const std::string& allele, const std::string& reference_seq, cons
     return found == 1;
 }
 
+bool countRunInRead(const bam1_t* read, int64_t left_query, int64_t right_query, int64_t run_start, int64_t run_end, const std::string& context, int64_t& change) {
+    /**
+     * The length change of a run, counted in the bases of the read
+     * @param read: The read
+     * @param left_query, right_query: The read positions of the two anchors
+     * @param run_start, run_end: The run in the context (end exclusive)
+     * @param context: The reference around the run
+     * @param change: The bases of the run in the read - the bases in the reference
+     * @return: true if exactly one run between the anchors has the same bases next to it as the run in the reference
+     */
+    const int64_t size = static_cast<int64_t>(context.size());
+    if (run_start < 0 || run_end > size || run_start >= run_end) {
+        return false;
+    }
+    // the run can go on outside of the locus
+    const char base = context[static_cast<size_t>(run_start)];
+    while (run_start > 0 && sameBase(context[static_cast<size_t>(run_start - 1)], base)) {
+        --run_start;
+    }
+    while (run_end < size && sameBase(context[static_cast<size_t>(run_end)], base)) {
+        ++run_end;
+    }
+    if (run_start < kReadContext || run_end + kReadContext > size) {
+        return false;
+    }
+    const uint8_t* sequence = bam_get_seq(read);
+    auto base_at = [&](int64_t i) { return seq_nt16_str[bam_seqi(sequence, i)]; };
+    const int64_t first = std::max<int64_t>(left_query - kReadMargin, 0);
+    const int64_t last = std::min<int64_t>(right_query + kReadMargin + 1, read->core.l_qseq);   // exclusive
+    int found = 0;
+    int64_t i = first;
+    while (i < last) {
+        if (!sameBase(base_at(i), base)) {
+            ++i;
+            continue;
+        }
+        int64_t j = i;
+        while (j < last && sameBase(base_at(j), base)) {
+            ++j;
+        }
+        bool matches = (i - kReadContext >= first && j + kReadContext <= last);
+        for (int64_t k = 0; matches && k < kReadContext; ++k) {
+            matches = sameBase(base_at(i - 1 - k), context[static_cast<size_t>(run_start - 1 - k)])
+                      && sameBase(base_at(j + k), context[static_cast<size_t>(run_end + k)]);
+        }
+        if (matches) {
+            ++found;
+            change = (j - i) - (run_end - run_start);
+        }
+        i = j;
+    }
+    return found == 1;
+}
+
 }  // namespace
 
 
 void TandemTwister::collectEmbeddedHomopolymers(vcfRecordInfoReads& record, const regionResult& region_results, const std::vector<bam1_t*>& locus_reads,
-                                                int64_t reference_start, bool one_copy) {
+                                                int64_t reference_start, const std::string& context, int64_t context_start, bool one_copy) {
     /**
      * Find the homopolymer runs of at least kMinEmbeddedRun bp inside a locus and keep one observation of each read for each run
      * @param record: The VCF record of the locus, its reference sequence and alleles are set
      * @param region_results: The clusters of the locus, the cluster of a read is its haplotype
      * @param locus_reads: The reads of the locus
      * @param reference_start: The 0-based position of the first base of the reference sequence of the record (the anchor base)
+     * @param context: The reference around the locus
+     * @param context_start: The 0-based position of the first base of the context
      * @param one_copy: true if the sample has only one copy of the locus (chrX, chrY of a male)
      */
     const std::string& reference = record.reference_seq;
@@ -403,7 +461,7 @@ void TandemTwister::collectEmbeddedHomopolymers(vcfRecordInfoReads& record, cons
                     continue;
                 }
                 HomopolymerRead observation;
-                if (!homopolymerObservation(locus_read, run_start, run_end, observation)) {
+                if (!homopolymerObservation(locus_read, run_start, run_end, context, context_start, observation)) {
                     continue;
                 }
                 observation.haplotype = one_allele ? 0 : cluster->second;
@@ -418,12 +476,14 @@ void TandemTwister::collectEmbeddedHomopolymers(vcfRecordInfoReads& record, cons
 }
 
 
-bool TandemTwister::homopolymerObservation(const bam1_t* read, int64_t run_start, int64_t run_end, HomopolymerRead& observation) {
+bool TandemTwister::homopolymerObservation(const bam1_t* read, int64_t run_start, int64_t run_end, const std::string& context, int64_t context_start, HomopolymerRead& observation) {
     /**
      * The length change of a read in a homopolymer, measured between two anchors in the flanks
      * @param read: The read
      * @param run_start: 0-based start of the run in the reference
      * @param run_end: 0-based end of the run (exclusive)
+     * @param context: The reference around the run, to count the run in the read (empty: only measure between the anchors)
+     * @param context_start: The 0-based position of the first base of the context
      * @param observation: The change and the lowest base quality of the read in the run (the haplotype is set later)
      * @return: false if the read can't be used (it doesn't span the flanks, or an anchor can't be placed)
      */
@@ -490,7 +550,15 @@ bool TandemTwister::homopolymerObservation(const bam1_t* read, int64_t run_start
     if (left_query < 0 || right_query < 0 || right_query <= left_query) {
         return false;
     }
-    const int64_t change = (right_query - left_query) - (right_reference - left_reference);
+    int64_t change = (right_query - left_query) - (right_reference - left_reference);
+    // the bases between the anchors can have a part of another run, and the errors of that run are then counted too (the aligner puts
+    // its deletions next to this run). so the run itself
+    // is counted in the read if it can be found by the bases next to it. only for the runs inside other repeats: for a homopolymer
+    // locus the calls did not get better (HG002, 5575 loci)
+    int64_t counted = 0;
+    if (countRunInRead(read, left_query, right_query, run_start - context_start, run_end - context_start, context, counted)) {
+        change = counted;
+    }
     observation.change = static_cast<int16_t>(std::clamp<int64_t>(change, -1000, 1000));
     // the lowest base quality of the read between the anchors, without the 5 flank bases on each side
     const uint8_t* qualities = bam_get_qual(read);

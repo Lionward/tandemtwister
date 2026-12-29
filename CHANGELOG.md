@@ -2,6 +2,11 @@
 
 All notable changes to TandemTwister. The full notes of each version are on the [releases page](https://github.com/Lionward/TandemTwister/releases).
 
+## [v0.8.2]
+
+### Fixed
+- The homopolymer model (`-hpm`) could make a run of one base inside a repeat too short or too long if another run is close to it, because the errors of the other run were counted too (e.g. 9 `A` became 7, although no read has 7). The run is now counted in the read itself. This changes some genotypes of ONT and CLR reads in the germline mode.
+
 ## [v0.8.1]
 
 ### Added
@@ -130,6 +135,7 @@ Does not compile, use v0.8.1.
 
 - First release: genotyping of tandem repeats from long reads (CLR, CCS, ONT) and aligned assemblies, haplotype-resolved, with noise correction for short motifs in noisy reads.
 
+[v0.8.2]: https://github.com/Lionward/TandemTwister/compare/v0.8.1...v0.8.2
 [v0.8.1]: https://github.com/Lionward/TandemTwister/compare/v0.8.0...v0.8.1
 [v0.8.0]: https://github.com/Lionward/TandemTwister/compare/v0.7.0...v0.8.0
 [v0.7.0]: https://github.com/Lionward/TandemTwister/compare/v0.6.0...v0.7.0

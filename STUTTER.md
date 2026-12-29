@@ -51,7 +51,7 @@ The [homopolymer model](HOMOPOLYMER.md) runs first, the stutter model after it. 
 | | Homopolymer model | Stutter model |
 |---|---|---|
 | Repeats | Homopolymers, and runs of one base of at least 9 bp inside other repeats | Repeats with a motif of 2 bp or more |
-| One number per read | Length change of the run, between two anchors outside it | Length of the whole cut read |
+| One number per read | Length change of the run | Length of the whole cut read |
 | Decides | The length of the run on each allele | If the two alleles are really one |
 | Changes | The allele lengths | Heterozygous to homozygous (one allele is copied to both) |
 

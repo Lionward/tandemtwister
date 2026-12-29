@@ -2326,7 +2326,7 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::ve
                     continue;
                 }
                 HomopolymerRead observation;
-                if (!homopolymerObservation(locus_read, run_start, run_end, observation)) {
+                if (!homopolymerObservation(locus_read, run_start, run_end, "", 0, observation)) {
                     continue;
                 }
                 auto haplotype = region_results.read_haplotype.find(bam_get_qname(locus_read));
@@ -2340,7 +2340,16 @@ std::vector<vcfRecordInfoReads> TandemTwister::process_chunk_reads(const std::ve
         // of each read as its haplotype. only in the germline mode, where a locus has two alleles at most
         else if (this->homopolymer_model && this->analysis_type == "germline" && region_results.clusters.size() <= 2) {
             const bool one_copy = hasOneCopy(chr, static_cast<int64_t>(start_pos), static_cast<int64_t>(end_pos), faidx_seq_len(fai, chr.c_str()));
-            collectEmbeddedHomopolymers(recordInfo, region_results, locus_reads, static_cast<int64_t>(start_pos) - 1, one_copy);
+            // the reference around the locus, to find the runs in the reads by the bases next to them
+            const int64_t run_context_start = std::max<int64_t>(static_cast<int64_t>(start_pos) - 51, 0);
+            std::string run_context;
+            hts_pos_t context_length = 0;
+            char* bases = faidx_fetch_seq64(fai, chr.c_str(), run_context_start, static_cast<hts_pos_t>(end_pos) + 50, &context_length);
+            if (bases != nullptr) {
+                run_context.assign(bases);
+                free(bases);
+            }
+            collectEmbeddedHomopolymers(recordInfo, region_results, locus_reads, static_cast<int64_t>(start_pos) - 1, run_context, run_context_start, one_copy);
         }
 
         // add the recordInfo to the chunk genotype records
