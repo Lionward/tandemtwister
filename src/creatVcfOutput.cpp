@@ -42,6 +42,14 @@ void TandemTwister::createVcfHeader(){
     if (this->homopolymer_model) {
         bcf_hdr_append(this->vcf_header, "##INFO=<ID=HPM,Number=1,Type=Float,Description=\"Homopolymer genotyped with the homopolymer model (-hpm): posterior of the genotype under the model. It ranks the calls, but it is too high as a probability of being right\">");
     }
+    if (this->homopolymer_model && this->analysis_type == "germline") {
+        bcf_hdr_append(this->vcf_header, "##INFO=<ID=HPM_RUNS,Number=2,Type=String,Description=\"Runs of one base inside the repeat whose length was set by the homopolymer model (-hpm), for the two alleles in the order of CN: base, length in the consensus>length in the allele, & between two runs, . if no run changed. Only written if a run changed\">");
+    }
+    if (this->stutter_model && this->analysis_type == "germline") {
+        bcf_hdr_append(this->vcf_header, "##INFO=<ID=STM,Number=1,Type=Float,Description=\"Two alleles were made one by the stutter model (-stm): posterior of the homozygous genotype under the model. Only written at these loci\">");
+        bcf_hdr_append(this->vcf_header, "##INFO=<ID=STM_LEN,Number=2,Type=Integer,Description=\"Length in bp of the two alleles before the stutter model made them one, the kept allele first\">");
+        bcf_hdr_append(this->vcf_header, "##INFO=<ID=STM_DP,Number=2,Type=Integer,Description=\"Number of reads of the two alleles before the stutter model made them one, same order as STM_LEN\">");
+    }
     bcf_hdr_append(this->vcf_header, "##INFO=<ID=MOTIFS,Number=1,Type=String,Description=\"Tandem repeat motif(s)\">");
     bcf_hdr_append(this->vcf_header, "##INFO=<ID=UNIT_LENGTH_AVG,Number=1,Type=String,Description=\"Average Length of the repeat unit\">");
     bcf_hdr_append(this->vcf_header, "##INFO=<ID=REF_SPAN,Number=1,Type=String,Description=\"Span intervals of the TR on the reference sequence\">");
@@ -217,6 +225,16 @@ void TandemTwister::writeRecordsToVcf(std::vector<vcfRecordInfoReads> & recordsI
         if (recordInfo.homopolymer_posterior >= 0.0f) {
             const float posterior = std::round(recordInfo.homopolymer_posterior * 1000.0f) / 1000.0f;
             bcf_update_info_float(this->vcf_header, vcf_record, "HPM", &posterior, 1);
+        }
+        if (n_alleles == 2 && !(recordInfo.run_changes[0].empty() && recordInfo.run_changes[1].empty())) {
+            const auto text = [&](size_t i) { return recordInfo.run_changes[indices[i]].empty() ? std::string(".") : recordInfo.run_changes[indices[i]]; };
+            bcf_update_info_string(this->vcf_header, vcf_record, "HPM_RUNS", (text(0) + "," + text(1)).c_str());
+        }
+        if (recordInfo.stutter_posterior >= 0.0f) {
+            const float posterior = std::round(recordInfo.stutter_posterior * 1000.0f) / 1000.0f;
+            bcf_update_info_float(this->vcf_header, vcf_record, "STM", &posterior, 1);
+            bcf_update_info_int32(this->vcf_header, vcf_record, "STM_LEN", recordInfo.merged_lengths.data(), 2);
+            bcf_update_info_int32(this->vcf_header, vcf_record, "STM_DP", recordInfo.merged_reads.data(), 2);
         }
 
         if (recordInfo.n_not_spanning > 0) {

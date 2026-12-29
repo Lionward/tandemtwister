@@ -310,6 +310,13 @@ void TandemTwister::genotypeStutter(std::vector<vcfRecordInfoReads>& records) {
         const size_t keep = (posterior[0] >= posterior[1]) ? 0 : 1;
         const size_t other = 1 - keep;
         vcfRecordInfoReads& record = records[locus.record];
+        const auto repeat_length = [](const std::string& allele) { return allele.empty() ? 0 : static_cast<int32_t>(allele.size()) - 1; };
+        record.stutter_posterior = static_cast<float>(posterior[0] + posterior[1]);
+        record.merged_lengths = {repeat_length(record.alleles_seq[keep]), repeat_length(record.alleles_seq[other])};
+        if (record.cluster_sizes.size() == 2) {
+            record.merged_reads = {static_cast<int32_t>(record.cluster_sizes[keep]), static_cast<int32_t>(record.cluster_sizes[other])};
+        }
+        record.run_changes[other] = record.run_changes[keep];
         record.alleles_seq[other] = record.alleles_seq[keep];
         if (record.alleles_CN.size() > keep) {
             record.alleles_CN.resize(2, 0);

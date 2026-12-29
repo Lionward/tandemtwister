@@ -22,7 +22,17 @@ The model only decides **if there are one or two alleles**. The lengths of homop
 
 ## Output
 
-The VCF has the same fields as without the model. A locus that the model calls homozygous has the same allele twice: the sequence is the consensus of the cluster that explains the reads better, and all reads of both clusters are counted for it (`DP`). Heterozygous loci that the model keeps are not changed.
+A locus that the model calls homozygous has the same allele twice: the sequence is the consensus of the cluster that explains the reads better, and all reads of both clusters are counted for it (`DP`). Heterozygous loci that the model keeps are not changed.
+
+Since v0.8.1 the VCF says where this happened. These INFO fields are only written at the loci that the model changed:
+
+| Field | Meaning |
+|---|---|
+| `STM` | Posterior of the homozygous genotype under the model |
+| `STM_LEN` | Length in bp of the two alleles before, the kept one first |
+| `STM_DP` | Reads of the two alleles before, in the same order |
+
+E.g. `STM=0.978;STM_LEN=36,34;STM_DP=29,7`: the reads were split into an allele of 36 bp (29 reads) and one of 34 bp (7 reads), and the locus is now homozygous with 36 bp.
 
 The log shows what the model learned, e.g. `Stutter model: 16297 loci, heterozygous share 0.835, 311 of 2251 tested heterozygous loci are homozygous, reads with the exact length (2 bp motif, 30-44 bp, no run of 4 bp) 0.687`. The last number is the share of reads without any length error in the cleanest group of repeats, so it shows how much stutter and noise the reads of the sample have.
 

@@ -38,7 +38,7 @@ tandemtwister germline -b sample.haplotagged.bam -r GRCh38.fa -m catalog.bed -o 
 | Where | What changes |
 |---|---|
 | Homopolymer loci | The two alleles are the reference with the called length change. The INFO field `HPM` is the posterior of the genotype |
-| Runs of at least 9 bp inside other repeats | Only the length of the run in each allele can change, the rest of the allele is the consensus as before. These loci have no `HPM` |
+| Runs of at least 9 bp inside other repeats | Only the length of the run in each allele can change, the rest of the allele is the consensus as before. These loci have no `HPM`. Since v0.8.1 the INFO field `HPM_RUNS` has the changed runs of each allele, e.g. `A14>15,.`: 14 A in the consensus of allele 1 became 15 A, and allele 2 did not change |
 
 `HPM` ranks the calls (higher is more often right), but it is not a calibrated probability: it is too high.
 

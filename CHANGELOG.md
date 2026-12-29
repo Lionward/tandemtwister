@@ -2,7 +2,17 @@
 
 All notable changes to TandemTwister. The full notes of each version are on the [releases page](https://github.com/Lionward/TandemTwister/releases).
 
+## [v0.8.1]
+
+### Added
+- The VCF says where a model changed an allele. `STM`, `STM_LEN` and `STM_DP`: the stutter model (`-stm`) made two alleles one, with the posterior, and the length and the reads of the two alleles before. `HPM_RUNS`: the homopolymer model (`-hpm`) set the length of a run of one base inside the repeat, e.g. `A14>15`. The fields are only written at these loci; everything else in the VCF is identical to v0.7.0.
+
+### Fixed
+- v0.8.0 did not compile, because the changes to two header files were missing. Everything listed under v0.8.0 is in this version.
+
 ## [v0.8.0]
+
+Does not compile, use v0.8.1.
 
 ### Added
 - `-rs`: the allele, the bases, the motif positions and the methylation of each read, as more columns in the table of `-mol`. ProleTRact 2.2.0 draws its read view from it. The VCF, and the table without `-rs`, are identical to v0.7.0.
@@ -120,6 +130,7 @@ All notable changes to TandemTwister. The full notes of each version are on the 
 
 - First release: genotyping of tandem repeats from long reads (CLR, CCS, ONT) and aligned assemblies, haplotype-resolved, with noise correction for short motifs in noisy reads.
 
+[v0.8.1]: https://github.com/Lionward/TandemTwister/compare/v0.8.0...v0.8.1
 [v0.8.0]: https://github.com/Lionward/TandemTwister/compare/v0.7.0...v0.8.0
 [v0.7.0]: https://github.com/Lionward/TandemTwister/compare/v0.6.0...v0.7.0
 [v0.6.0]: https://github.com/Lionward/TandemTwister/compare/v0.5.0...v0.6.0

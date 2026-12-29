@@ -11,6 +11,7 @@ this code was made available only for reviewing purposes. it is not allowed to b
 #ifndef TandemTwister_hpp
 #define TandemTwister_hpp
 
+#include <array>
 #include <string>
 #include <vector>
 #include <tuple>
@@ -192,6 +193,11 @@ struct vcfRecordInfoReads {
     std::vector<EmbeddedHomopolymer> embedded_homopolymers = {};
     // stutter model (-stm): the length of each cut read of the locus, the alleles are tested after all loci are done (genotypeStutter)
     std::vector<uint32_t> stutter_read_lengths = {};
+    // what the models changed, written to the VCF (STM, STM_LEN, STM_DP and HPM_RUNS)
+    float stutter_posterior = -1.0f;                    // posterior that the two alleles are one, negative if they were not merged
+    std::array<int32_t, 2> merged_lengths = {0, 0};     // the two alleles before they were merged (bp without the anchor base), the kept one first
+    std::array<int32_t, 2> merged_reads = {0, 0};       // the reads of these two alleles
+    std::array<std::string, 2> run_changes = {};        // the runs with another length in each allele, e.g. A14>15 (two runs: A14>15&T9>10)
     vcfRecordInfoReads(const std::string &region,
                 const std::vector<std::string> &motifs,
                 const std::vector<std::vector<uint16_t>> &motif_occurrences_alleles,
@@ -333,6 +339,7 @@ public:
     std::unordered_map<std::string, std::string> args;
     bool keep_cut_sequence = false;
     bool write_molecules = false; // if 1 then a table with one row for each read is written (-mol)
+    bool write_read_sequences = false; // if 1 then this table also has the allele, the bases and the motif positions of each read (-rs)
     bool remove_outliers_zscore = false;
     bool refineTrRegions = false;
     bool bamIsTagged = true;
@@ -348,7 +355,7 @@ public:
     uint16_t quality_score = 10;
     uint32_t max_reads = 200; // the maximal number of reads per region, randomly selected (0 = all reads, the default for somatic)
     std::string analysis_type = "";
-    std::string version = "v0.7.0";
+    std::string version = "v0.8.1";
     std::string commandline ="";
     uint16_t verbose = 0;
     std::vector<float> motif_match_ratio = {0,1.,1.,1,0.55,0.5,0.65,0.55,0.625,0.65,0.5};

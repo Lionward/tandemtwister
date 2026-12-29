@@ -724,6 +724,8 @@ void TandemTwister::genotypeHomopolymers(std::vector<vcfRecordInfoReads>& record
                     continue;
                 }
                 allele.replace(run_start, run_length, static_cast<size_t>(target), run.base);
+                std::string& text = record.run_changes[i];
+                text += (text.empty() ? "" : "&") + std::string(1, run.base) + std::to_string(run_length) + ">" + std::to_string(target);
                 changed_records[locus.record] = true;
                 ++n_runs_changed;
             }

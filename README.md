@@ -342,6 +342,26 @@ Stutter reads (one motif shorter or longer than their allele) can form a second 
       <td>Only for homopolymers genotyped with <code>-hpm</code>: the posterior of the genotype under the homopolymer model. Higher values are more often right, but it is not a calibrated probability (it is too high).</td>
     </tr>
     <tr>
+      <td><code>HPM_RUNS</code></td>
+      <td>INFO</td>
+      <td>Runs of one base inside the repeat whose length was set by the homopolymer model (<code>-hpm</code>), for the two alleles in the order of <code>CN</code>. <code>A14&gt;15,.</code>: a run of 14 A in the consensus of allele 1 has 15 A in the VCF, allele 2 did not change. Two runs in one allele are joined with <code>&amp;</code>. Only written if a run changed.</td>
+    </tr>
+    <tr>
+      <td><code>STM</code></td>
+      <td>INFO</td>
+      <td>Only if the stutter model (<code>-stm</code>) made two alleles one: the posterior of the homozygous genotype under the model.</td>
+    </tr>
+    <tr>
+      <td><code>STM_LEN</code></td>
+      <td>INFO</td>
+      <td>Length in bp of the two alleles before the stutter model made them one. The first one was kept.</td>
+    </tr>
+    <tr>
+      <td><code>STM_DP</code></td>
+      <td>INFO</td>
+      <td>Number of reads of these two alleles, in the same order as <code>STM_LEN</code>.</td>
+    </tr>
+    <tr>
       <td><code>NOT_SPANNING</code></td>
       <td>INFO</td>
       <td>Number of reads that are cut off inside the repeat. They are not used for the genotype, but an allele may be longer than reported. Only written if there are such reads.</td>
