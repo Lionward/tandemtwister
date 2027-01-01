@@ -29,7 +29,7 @@
 - [Key features](#key-features)
 - [Visualization Tool: ProleTRact](#visualization-tool-proletract)
 - [Tandem Repeat Catalogs](#tandem-repeat-catalogs)
-- [Installation](#Installation)
+- [Installation](#installation)
 - [Usage](#usage)
   - [Required Input](#required-input)
   - [Global Options](#global-options)
@@ -43,7 +43,7 @@
 - [Example Output](#example-output)
 - [Test data](#test-data)
 - [Contributions](#contributions)
-- [Upcoming Features](#upcomingfeatures)
+- [Upcoming Features](#upcoming-features)
 - [Acknowledgements](#acknowledgements)
 
 
@@ -66,9 +66,9 @@
 
 4. Speed and Scalability: Optimized for efficiency, TandemTwister supports multi-processing and can complete genotyping analyses for approximately 1.2 Mio regions in under 20 minutes using 32 threads. The loci are processed in blocks of neighbouring loci whose reads are read in one sorted pass, so a read that covers several loci is decompressed only once. On CPUs with AVX2 (most x86 CPUs since 2013) the reads are aligned to the consensus with SIMD instructions, 8 or 16 cells of the alignment matrix at once; the same binary falls back to the plain alignment on other CPUs (e.g. Apple Silicon), with the same results.
 
-5. Homopolymer Model: homopolymers (1 bp repeats), and runs of one base of at least 9 bp inside other repeats, are genotyped with a read length model that TandemTwister learns from each sample itself, so the frequent ±1 bp length errors of ONT and CLR reads don't end up in the genotypes. No training and no model file are needed (see <a href="HOMOPOLYMER.md">HOMOPOLYMER.md</a>).
+5. Homopolymer Model: homopolymers (1 bp repeats), and runs of one base of at least 9 bp inside other repeats, are genotyped with a read length model that TandemTwister learns from each sample itself, so the frequent ±1 bp length errors of ONT and CLR reads don't end up in the genotypes. No training and no model file are needed (see <a href="https://github.com/Lionward/tandemtwister/blob/main/HOMOPOLYMER.md">HOMOPOLYMER.md</a>).
 
-6. Stutter Model: a homozygous short tandem repeat whose stutter reads (one motif shorter or longer) were split into a second cluster is found with a read length model, also learned from each sample itself, and called homozygous (see <a href="STUTTER.md">STUTTER.md</a>).
+6. Stutter Model: a homozygous short tandem repeat whose stutter reads (one motif shorter or longer) were split into a second cluster is found with a read length model, also learned from each sample itself, and called homozygous (see <a href="https://github.com/Lionward/tandemtwister/blob/main/STUTTER.md">STUTTER.md</a>).
 ## Visualization Tool: ProleTRact
 
 TandemTwister comes with a companion visualization tool, [**ProleTRact**](https://github.com/Lionward/ProleTRact), which enables interactive exploration and visualization of genotyped tandem repeats. After running TandemTwister, you can use PRoleTRact to visulize the regions you're analyzing.  
@@ -269,11 +269,11 @@ The mosaic repeats are in `sample.somatic.tsv.gz`, the VCF has the two inherited
   <li><code>-lp, --local_phasing</code>: Phase the reads of each region with the heterozygous SNVs in the flanks of the tandem repeat and use the phase of each read as one more feature for the clustering. Stutter reads of the long reads come from both haplotypes and a real second allele only from one, so the clustering can tell them apart also without HP tags. Only used when the reads are clustered by their features (not with <code>-btg 1</code> in regions with HP tags). Regions with less than 2 SNVs in the flanks are clustered as before. Switch it off with <code>-lp false</code> (Default: true without <code>-btg 1</code>. With <code>-btg 1</code>: true for <code>germline</code> with CLR/ONT reads, false otherwise)</li>
   <li><code>-lpw, --local_phasing_window</code>: Size of each flank for the local phasing in bp (Default: 20000 for CCS, 10000 for CLR/ONT)</li>
   <li><code>-lpwt, --local_phasing_weight</code>: Weight of the phase in the clustering, the other features are standardized (Default: 4.0)</li>
-  <li><code>-hpm, --homopolymer_model</code>: Genotype homopolymers (1 bp motifs), and runs of one base of at least 9 bp inside other repeats (germline mode), with a read length model that is learned from the sample itself, instead of the consensus of the reads (see <a href="HOMOPOLYMER.md">HOMOPOLYMER.md</a>). Switch it off with <code>-hpm false</code> (Default: true for CLR/ONT reads, false for CCS)</li>
-  <li><code>-stm, --stutter_model</code>: Test the heterozygous calls of repeats with a motif of 2 bp or more again with a read length model that is learned from the sample itself. A locus whose reads are better explained by one of its two alleles (the second cluster was only stutter) is called homozygous (see <a href="STUTTER.md">STUTTER.md</a>). Only in the germline mode. Switch it off with <code>-stm false</code> (Default: true for CLR/ONT reads, false for CCS)</li>
+  <li><code>-hpm, --homopolymer_model</code>: Genotype homopolymers (1 bp motifs), and runs of one base of at least 9 bp inside other repeats (germline mode), with a read length model that is learned from the sample itself, instead of the consensus of the reads (see <a href="https://github.com/Lionward/tandemtwister/blob/main/HOMOPOLYMER.md">HOMOPOLYMER.md</a>). Switch it off with <code>-hpm false</code> (Default: true for CLR/ONT reads, false for CCS)</li>
+  <li><code>-stm, --stutter_model</code>: Test the heterozygous calls of repeats with a motif of 2 bp or more again with a read length model that is learned from the sample itself. A locus whose reads are better explained by one of its two alleles (the second cluster was only stutter) is called homozygous (see <a href="https://github.com/Lionward/tandemtwister/blob/main/STUTTER.md">STUTTER.md</a>). Only in the germline mode. Switch it off with <code>-stm false</code> (Default: true for CLR/ONT reads, false for CCS)</li>
 </ul>
 
-<p><strong>Homopolymers (<code>-hpm</code>):</strong> 1 bp repeats are genotyped with their own model, see <a href="HOMOPOLYMER.md">HOMOPOLYMER.md</a>.</p>
+<p><strong>Homopolymers (<code>-hpm</code>):</strong> 1 bp repeats are genotyped with their own model, see <a href="https://github.com/Lionward/tandemtwister/blob/main/HOMOPOLYMER.md">HOMOPOLYMER.md</a>.</p>
 
 <p><strong>How abPOA is used (CLR/ONT):</strong> all cut reads of a region are first assembled with abPOA into up to two consensus sequences. Each read is aligned to the closest consensus and the read features for the clustering (length, copy number, purity, score, motif occurrences) are taken from this alignment. After the clustering, each cluster is assembled again with abPOA only from its own reads, and this consensus is the reported allele (sequence, copy number and motif path). Each read is aligned to every consensus once, with AVX2 if the CPU has it, and the alignment of the closest one is kept. With phased reads (<code>-btg 1</code>) the clusters come from the HP tags, so the first consensus of all reads is skipped and only the consensus of each cluster is built (faster, same genotypes).</p>
 

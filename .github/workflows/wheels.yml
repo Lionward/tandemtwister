@@ -1,12 +1,13 @@
 # Builds the pip packages for Linux and Mac and attaches them to the run.
-# A tag that starts with "testpypi" also uploads them to TestPyPI, the practice site. Nothing is uploaded to PyPI.
+# A tag that starts with "testpypi" also uploads them to TestPyPI, the practice site.
+# A tag "pypi-<version>", e.g. pypi-0.8.3, uploads them to PyPI. This is final: a version can't be uploaded again.
 name: pip packages
 
 on:
   workflow_dispatch:
   push:
     branches: [pip-package]
-    tags: ["v*", "testpypi*"]
+    tags: ["v*", "testpypi*", "pypi-*"]
 
 permissions:
   contents: read
@@ -69,3 +70,20 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           repository-url: https://test.pypi.org/legacy/
+
+  pypi:
+    if: startsWith(github.ref, 'refs/tags/pypi-')
+    needs: [wheels]
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: "*-*"
+          merge-multiple: true
+      - name: The version of the tag is the version of the three packages
+        run: test "$(ls dist/tandemtwister-"${GITHUB_REF_NAME#pypi-}"-*.whl | wc -l)" -eq 3 && test "$(ls dist | wc -l)" -eq 3
+      - uses: pypa/gh-action-pypi-publish@release/v1
