@@ -2,6 +2,11 @@
 
 All notable changes to TandemTwister. The full notes of each version are on the [releases page](https://github.com/Lionward/TandemTwister/releases).
 
+## [Unreleased]
+
+### Added
+- TandemTwister can be installed with pip on Linux and Mac: `pip install tandemtwister`.
+
 ## [v0.8.3]
 
 ### Fixed

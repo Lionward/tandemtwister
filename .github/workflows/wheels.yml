@@ -1,0 +1,53 @@
+# Builds the pip packages for Linux and Mac. Nothing is uploaded to PyPI: the packages are attached to the run.
+name: pip packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [pip-package]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-24.04 }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pypa/cibuildwheel@v4.4.0
+        env:
+          # one package fits all versions of Python, so it is built only once
+          CIBW_BUILD: "cp312-*"
+          CIBW_SKIP: "*musllinux*"
+          CIBW_ARCHS: native
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
+          CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=14.0
+          # the example regions of "make test", with the installed program
+          CIBW_TEST_COMMAND: >-
+            tandemtwister germline -b {project}/test/example.bam -r {project}/test/ref_test.fa
+            -m {project}/test/example_tr_regions.bed -o out -sn test -rt CCS -s 0 &&
+            test "$(gzip -dc out.vcf.gz | grep -v '^#' | head -3 | cut -f10 | cut -d: -f2 | xargs)" = "4,4 2,2 4,4"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: wheelhouse/*.whl
+
+  sdist:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: pipx run build --sdist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: source
+          path: dist/*.tar.gz

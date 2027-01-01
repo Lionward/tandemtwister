@@ -2,7 +2,7 @@
 
 <br />
 <div align="center">
- <img width="443" alt="grafik" src="logo_tandemtwister.svg">
+ <img width="443" alt="grafik" src="https://raw.githubusercontent.com/Lionward/tandemtwister/main/logo_tandemtwister.svg">
 </div>
 <br />
 <div align="center">
@@ -90,7 +90,7 @@ For comprehensive tandem repeat analyses, the following resources provide curate
 <!-- Installation -->
 ##  Installation
 
-**TandemTwister** can be installed via conda/bioconda (recommended) or built from source.
+**TandemTwister** can be installed via conda/bioconda (recommended), with pip or built from source.
 
 ### Option 1: Install via Conda/Bioconda (Recommended)
 
@@ -100,7 +100,15 @@ The easiest way to install TandemTwister is through conda/bioconda:
 mamba install bioconda::tandemtwister
 ```
 
-### Option 2: Build from Source
+### Option 2: Install with pip
+
+```bash
+pip install tandemtwister
+```
+
+For Linux (x86_64 and ARM) and Mac (Apple chip, macOS 14 or newer). The libraries are built into the program, so conda is not needed. Files are read from the disk, not from web addresses.
+
+### Option 3: Build from Source
 
 Follow these steps to build **TandemTwister** from source.
 
@@ -233,7 +241,7 @@ The somatic mode finds **mosaic repeats**: repeats that have another length in s
 tandemtwister somatic -b sample.bam -r ref.fa -m repeats.bed -o sample -sn sample -rt CCS -s 0 -btg 1 -t 8
 ```
 
-The mosaic repeats are in `sample.somatic.tsv.gz`, the VCF has the two inherited alleles. **See [SOMATIC.md](SOMATIC.md)** for tumour and normal samples, targeted data, all options and the columns of the table.
+The mosaic repeats are in `sample.somatic.tsv.gz`, the VCF has the two inherited alleles. **See [SOMATIC.md](https://github.com/Lionward/tandemtwister/blob/main/SOMATIC.md)** for tumour and normal samples, targeted data, all options and the columns of the table.
 
 #### Correction Parameters
 <div style="margin-left:2em">
@@ -302,11 +310,11 @@ tandemtwister germline \
 
 ## Homopolymer Genotyping
 
-Long reads, above all ONT and CLR, often get the length of a homopolymer (e.g. `AAAAAAAAAAAAAAA`) wrong by 1 bp. Since v0.5.0 TandemTwister genotypes homopolymers with a model of these length errors that it learns from each sample itself, and since v0.7.0 the same model also sets the length of the runs of one base of at least 9 bp inside other repeats. It is on by default for ONT and CLR reads (`-hpm`); a haplotagged BAM/CRAM with `-btg 1` gives the best results. **See [HOMOPOLYMER.md](HOMOPOLYMER.md)** for how to use it, how it works and its limits.
+Long reads, above all ONT and CLR, often get the length of a homopolymer (e.g. `AAAAAAAAAAAAAAA`) wrong by 1 bp. Since v0.5.0 TandemTwister genotypes homopolymers with a model of these length errors that it learns from each sample itself, and since v0.7.0 the same model also sets the length of the runs of one base of at least 9 bp inside other repeats. It is on by default for ONT and CLR reads (`-hpm`); a haplotagged BAM/CRAM with `-btg 1` gives the best results. **See [HOMOPOLYMER.md](https://github.com/Lionward/tandemtwister/blob/main/HOMOPOLYMER.md)** for how to use it, how it works and its limits.
 
 ## Stutter Model
 
-Stutter reads (one motif shorter or longer than their allele) can form a second cluster at a homozygous short tandem repeat, which is then called heterozygous. Since v0.7.0 TandemTwister tests every such call again with a model of the read lengths that it learns from each sample itself, and calls the locus homozygous if one allele explains the reads better. It is on by default for ONT and CLR reads in the germline mode (`-stm`). **See [STUTTER.md](STUTTER.md)** for how it works, how it works together with the homopolymer model, and its limits.
+Stutter reads (one motif shorter or longer than their allele) can form a second cluster at a homozygous short tandem repeat, which is then called heterozygous. Since v0.7.0 TandemTwister tests every such call again with a model of the read lengths that it learns from each sample itself, and calls the locus homozygous if one allele explains the reads better. It is on by default for ONT and CLR reads in the germline mode (`-stm`). **See [STUTTER.md](https://github.com/Lionward/tandemtwister/blob/main/STUTTER.md)** for how it works, how it works together with the homopolymer model, and its limits.
 
 ## VCF INFO and FORMAT Field Descriptions
 

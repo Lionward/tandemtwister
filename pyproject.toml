@@ -1,0 +1,43 @@
+# pip install tandemtwister: installs the compiled program, there is no Python code in it
+[build-system]
+requires = ["scikit-build-core>=0.10"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "tandemtwister"
+dynamic = ["version"]
+description = "Genotyping of tandem repeats in long reads"
+readme = "README.md"
+requires-python = ">=3.8"
+license = "LicenseRef-BSD-3-Clause-Non-Commercial"
+license-files = ["LICENSE", "THIRD_PARTY_LICENSES"]
+authors = [{ name = "Lion Ward Al Raei" }]
+keywords = ["tandem repeats", "long reads", "genotyping", "bioinformatics"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C++",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+
+[project.urls]
+Homepage = "https://github.com/Lionward/tandemtwister"
+Changelog = "https://github.com/Lionward/tandemtwister/blob/main/CHANGELOG.md"
+
+[tool.scikit-build]
+minimum-version = "0.10"
+cmake.version = ">=3.24"
+cmake.build-type = "Release"
+# the package does not depend on the version of Python, only on the system
+wheel.py-api = "py3"
+wheel.packages = []
+sdist.include = ["src", "CMakeLists.txt", "LICENSE", "THIRD_PARTY_LICENSES"]
+sdist.exclude = ["test", ".github", "*.o", "*.d", "RELEASE_NOTES*"]
+
+# the version is the one of the program, so both are always the same
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "src/include/TandemTwister.hpp"
+regex = 'std::string version = "v(?P<value>[^"]+)"'
