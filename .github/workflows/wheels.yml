@@ -1,11 +1,12 @@
-# Builds the pip packages for Linux and Mac. Nothing is uploaded to PyPI: the packages are attached to the run.
+# Builds the pip packages for Linux and Mac and attaches them to the run.
+# A tag that starts with "testpypi" also uploads them to TestPyPI, the practice site. Nothing is uploaded to PyPI.
 name: pip packages
 
 on:
   workflow_dispatch:
   push:
     branches: [pip-package]
-    tags: ["v*"]
+    tags: ["v*", "testpypi*"]
 
 permissions:
   contents: read
@@ -51,3 +52,20 @@ jobs:
         with:
           name: source
           path: dist/*.tar.gz
+
+  testpypi:
+    if: startsWith(github.ref, 'refs/tags/testpypi')
+    needs: [wheels]
+    runs-on: ubuntu-24.04
+    environment: testpypi
+    permissions:
+      id-token: write # TestPyPI checks that the upload comes from this repository, no password is needed
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: "*-*"
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
